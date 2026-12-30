@@ -671,10 +671,10 @@ function plateCatalogs(map){
     catalogMarkup(map,'targets','Target')+'</div><p id="catalog-'+esc(map.id)+'" class="muted">Separate entries with commas.</p></div>';
 }
 function qpcrChoices(map,selection){
-  if(!selection.size) return '<p class="muted map-selection">Drag to select wells. Ctrl+Click a well to add or exclude it.</p>';
+  if(!selection.size) return '<p class="muted map-selection">Drag to select wells. Ctrl or Command + Click a well to add or exclude it.</p>';
   const keys=coords(map).filter(key=>selection.has(key));
   const label='<p class="map-selection muted"><strong>'+keys.length+' selected</strong> · '+keys.join(', ')+'</p>'+
-    '<p class="muted">Ctrl+Click to toggle a well. Ctrl+Drag from a selected well to exclude a range.</p>';
+    '<p class="muted">Ctrl or Command + Click to toggle a well. Ctrl or Command + Drag from a selected well to exclude a range.</p>';
   const options=['Sample','Target'].map(label=>{
     const field=label.toLowerCase(), kind=field+'s', names=catalogNames(map,kind);
     const current=new Set(keys.map(key=>map.wells[key]?.[field]||''));
@@ -816,9 +816,9 @@ function archivedSlide(map){
   return entries.length?'<h4>Archived Slide Positions</h4>'+entries.map(([key,w])=>docField(esc(key),[w.sample,w.group,w.panel,w.memo].filter(Boolean).join(' · '))).join(''):'';
 }
 function documentPreview(n){
-  return '<div class="doc-pager" hidden role="group" aria-label="Document spreads">'+
-    action('previous-page','‹','','','Previous spread')+'<output class="muted" aria-live="polite">1 / 1</output>'+
-    action('next-page','›','','','Next spread')+'</div>'+
+  return '<div class="doc-pager" hidden role="group" aria-label="Document pages">'+
+    action('previous-page','‹','','','Previous page')+'<output class="muted" aria-live="polite">1 / 1</output>'+
+    action('next-page','›','','','Next page')+'</div>'+
     '<article class="doc doc-sheet" aria-label="Document preview"><div class="doc-page-window"><div class="doc-columns">'+
     documentContent(n)+'</div></div></article>';
 }
@@ -828,11 +828,10 @@ function updateDocumentPages(delta=0){
   const columns=viewport.firstElementChild;
   const gap=parseFloat(getComputedStyle(columns).columnGap)||0;
   const width=viewport.getBoundingClientRect().width;
-  const columnWidth=(width-gap)/2;
+  // One full-width column per landscape page. Overflow columns become subsequent pages.
   const step=width+gap;
   const overflow=Math.max(0,columns.scrollWidth-width);
-  const additional=Math.max(0,Math.ceil((overflow-2)/(columnWidth+gap)));
-  const pages=Math.ceil((2+additional)/2);
+  const pages=1+Math.max(0,Math.ceil((overflow-2)/step));
   viewport.style.setProperty('--spread-end',((pages-1)*step+width-1)+'px');
   documentPage=Math.min(pages-1,Math.max(0,documentPage+delta));
   viewport.scrollLeft=documentPage*step;
@@ -1405,20 +1404,19 @@ function pdfPhoto(photo){
   });
 }
 async function drawNotebookSheets(notes){
-  const {width,height,margin,gap,scale}=PDF_PAPER;
+  const {width,height,margin,scale}=PDF_PAPER;
   const canvas=document.createElement('canvas');
   canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
   const context=canvas.getContext('2d',{alpha:false});
   if(!context) throw Error('This browser cannot create PDF pages.');
   context.scale(scale,scale);
-  const columns=(width-2*margin-gap)/2, limit=height-margin;
+  const columns=width-2*margin, limit=height-margin;
   const pages=[];
-  let column,x,y;
+  let x,y;
   const font=(size,bold=false)=>{context.font=(bold?'bold ':'')+size+'px "Notebook Sans","Noto Sans KR","Noto Sans CJK KR","Apple SD Gothic Neo",sans-serif';};
   function fresh(){
-    column=0;x=margin;y=margin;
+    x=margin;y=margin;
     context.fillStyle='#ffffff';context.fillRect(0,0,width,height);
-    context.fillStyle='#e2e2e2';context.fillRect(width/2,margin,0.5,height-2*margin);
     context.textBaseline='top';
   }
   function finish(){
@@ -1429,12 +1427,11 @@ async function drawNotebookSheets(notes){
   }
   function fit(blockHeight){
     if(y+blockHeight<=limit||y===margin) return;
-    if(column===0){column=1;x=margin+columns+gap;y=margin;}
-    else{finish();fresh();}
+    finish();fresh();
   }
-  function text(value,size=9,bold=false,spacing=3){
+  function text(value,size=9,bold=false,spacing=4){
     font(size,bold);
-    const step=size*1.4;
+    const step=size*1.52;
     for(const line of pdfLines(context,value,columns)){
       fit(step);
       context.fillStyle='#202020';
@@ -1447,7 +1444,7 @@ async function drawNotebookSheets(notes){
     if(value) text(label+'  '+value,size);
   }
   function heading(value){
-    fit(26); y+=5;text(value,9,true,5);
+    fit(32); y+=7;text(value,9,true,6);
   }
   function drawPlate(map,index){
     const keys=coords(map),colors=plateSampleColors(map,keys);
