@@ -779,7 +779,9 @@ function documentContent(n){
     docField('Batch Start Date',dateValid(b.start)?b.start+' · '+dayValue(b.start,n.date):b.start)+docField('Samples',b.samples)+docField('Conditions',b.conditions)+
     docField('Progress',b.history)+docField('Protocol / Reagent Lot / File',b.protocol)+'</div>').join('')+'</section>':'')+
     documentPlates(n)+(n.results||n.photos.length?'<section><h2>Results &amp; Interpretation</h2>'+(n.results?'<p>'+esc(n.results)+'</p>':'')+
-      documentPhotos(n.photos)+'</section>':'');
+      documentPhotos(n.photos)+'</section>':'')+
+    (n.discussion.trim()?'<section><h2>Discussion</h2><p>'+esc(n.discussion)+'</p></section>':'')+
+    (n.future.trim()?'<section><h2>Future Plan</h2><p>'+esc(n.future)+'</p></section>':'');
 }
 function documentPhotos(photos,editable=false){
   if(!photos.length) return '';
@@ -804,7 +806,9 @@ function documentEditorMarkup(n){
     '<div class="doc-objective-edit">'+area('Objective',n.objective,'objective')+'</div></div>'+
     '<section class="doc-experiments"><h2>Ongoing Experiments</h2>'+experiments+action('add-batch','+ Experiment')+'</section></div>'+
     '<div class="editor-page">'+documentPlates(n)+'<section><h2>Results &amp; Interpretation</h2>'+area('Results',n.results,'results')+documentPhotos(n.photos,true)+
-    '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></section></div></article>';
+    '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></section>'+
+    '<section><h2>Discussion</h2>'+area('Discussion',n.discussion,'discussion')+'</section>'+
+    '<section><h2>Future Plan</h2>'+area('Future Plan',n.future,'future')+'</section></div></article>';
 }
 function docField(label,value){return value?'<p><strong>'+label+'</strong> '+esc(value)+'</p>':'';}
 function archivedSlide(map){
@@ -1521,6 +1525,8 @@ async function drawNotebookSheets(notes){
         text(caption,8);
       }
     }
+    if(note.discussion.trim()){heading('Discussion');text(note.discussion);}
+    if(note.future.trim()){heading('Future Plan');text(note.future);}
     finish();
   }
   return {pages,pixelWidth:canvas.width,pixelHeight:canvas.height};
