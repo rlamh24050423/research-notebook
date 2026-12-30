@@ -1,8 +1,8 @@
 // OneDrive app-folder storage. Never send bearer tokens to preauthenticated URLs.
 (function(root){
 'use strict';
-const GRAPH='https://graph.microsoft.com/v1.0', CHUNK=5*1024*1024, LIMIT=100*1024*1024;
-const RE=/^rn-rev-(\d{12})\.json$/;
+const GRAPH='https://graph.microsoft.com/v1.0', LIMIT=100*1024*1024;
+const RE=/^rn-(?:v2-)?rev-(\d{12})\.json$/;
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 function validState(s){return object(s)&&s.version===2&&typeof s.active==='string'&&object(s.notes)&&Array.isArray(s.deletedDates);}
 function error(message,code){return Object.assign(new Error(message),{code});}
@@ -10,7 +10,7 @@ function secureUrl(value,graph=false){
   let u;try{u=new URL(value);}catch{throw error('Invalid Microsoft URL.');}
   if(u.protocol!=='https:'||u.username||u.password||u.port) throw error('Invalid Microsoft URL.');
   if(graph?u.origin!=='https://graph.microsoft.com'||!u.pathname.startsWith('/v1.0/'):
-    !['1drv.com','onedrive.com','onedrive.live.com','storage.live.com','sharepoint.com','microsoft.com'].some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))
+    !['1drv.com','onedrive.com','onedrive.live.com','storage.live.com','sharepoint.com','microsoft.com','microsoftpersonalcontent.com'].some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))
     throw error('Unexpected Microsoft storage URL.');
   return u.href;
 }
@@ -41,7 +41,13 @@ class GraphStore {
       if(!Array.isArray(page?.value))throw error('Invalid OneDrive folder response.');
       for(const item of page.value){
         const match=RE.exec(item.name||'');
-        if(match&&item.file&&item.id&&Number(match[1])>0)result.push({...item,revision:Number(match[1])});
+        if(match&&item.file&&item.id&&Number(match[1])>0){
+          // Old resumable upload sessions can leave empty placeholder files.
+          // They contain no notebook data. Do not delete or overwrite them.
+          if(item.size===0 && item.name.startsWith('rn-rev-'))continue;
+          if(item.size===0)throw error('An incomplete OneDrive save exists. Download a backup and check the app folder.');
+          result.push({...item,revision:Number(match[1])});
+        }
       }
       next=page['@odata.nextLink']||null;
     }
@@ -58,7 +64,14 @@ class GraphStore {
     if(latest.size>LIMIT)throw error('Cloud snapshot exceeds the 100 MB size limit.');
     const meta=await this.graph('/me/drive/items/'+encodeURIComponent(latest.id)+'?$select=id,name,size,eTag,@microsoft.graph.downloadUrl');
     if(meta.name!==latest.name||meta.id!==latest.id||meta.size>LIMIT||latest.eTag&&meta.eTag!==latest.eTag)throw error('Cloud snapshot changed; retry.');
-    const url=secureUrl(meta['@microsoft.graph.downloadUrl']);
+    let downloadUrl=meta['@microsoft.graph.downloadUrl'];
+    if(!downloadUrl){
+      const full=await this.graph('/me/drive/items/'+encodeURIComponent(latest.id));
+      if(full.name!==latest.name||full.id!==latest.id||full.size!==latest.size||latest.eTag&&full.eTag!==latest.eTag)throw error('Cloud snapshot changed; retry.');
+      downloadUrl=full['@microsoft.graph.downloadUrl'];
+    }
+    if(!downloadUrl)throw error('OneDrive did not provide a download URL for the saved file.');
+    const url=secureUrl(downloadUrl);
     const res=await this.fetch(url,{cache:'no-store',credentials:'omit',redirect:'error'});
     if(!res.ok)throw error('OneDrive download failed ('+res.status+').',res.status);
     const bytes=await res.arrayBuffer();if(bytes.byteLength>LIMIT)throw error('Cloud snapshot too large.');
@@ -71,28 +84,17 @@ class GraphStore {
     if(!Number.isSafeInteger(base)||base<0||base>=999999999999||!validState(state))throw error('Invalid save.');
     const current=await this.read(base);
     if(current.status!==204)return {...current,status:409};
-    const revision=base+1,name='rn-rev-'+String(revision).padStart(12,'0')+'.json';
+    const revision=base+1,name='rn-v2-rev-'+String(revision).padStart(12,'0')+'.json';
     const bytes=new TextEncoder().encode(JSON.stringify({revision,state}));
     if(bytes.length>LIMIT)throw error('Notebook exceeds 100 MB. Download a backup and reduce photo sizes.');
     let item;
     try{
-      const session=await this.graph('/me/drive/items/'+await this.folder()+':/'+name+':/createUploadSession',{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item:{'@microsoft.graph.conflictBehavior':'fail',name}})
+      // Single-request upload avoids the empty placeholders created by resumable sessions.
+      // Explicit conflictBehavior=fail prevents replacement of another device's revision.
+      item=await this.graph('/me/drive/items/'+await this.folder()+':/'+name+':/content?@microsoft.graph.conflictBehavior=fail',{
+        method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:bytes
       });
-      const url=secureUrl(session.uploadUrl);
-      for(let start=0;start<bytes.length;){
-        const end=Math.min(start+CHUNK,bytes.length);
-        const res=await this.fetch(url,{method:'PUT',credentials:'omit',redirect:'error',headers:{'Content-Type':'application/octet-stream','Content-Range':'bytes '+start+'-'+(end-1)+'/'+bytes.length},body:bytes.subarray(start,end)});
-        if(!res.ok)throw error('OneDrive upload failed ('+res.status+').',res.status);
-        const data=await res.json();
-        if(res.status===200||res.status===201){
-          if(end!==bytes.length||data.name!==name||!data.id)throw error('Unexpected upload result.');
-          item=data;break;
-        }
-        if(res.status!==202||!data.nextExpectedRanges?.some(r=>Number(r.split('-')[0])===end)||end===bytes.length)throw error('Unexpected upload range; retry.');
-        start=end;
-      }
-      if(!item)throw error('OneDrive did not confirm the save.');
+      if(!item?.id||item.name!==name||item.size!==bytes.length)throw error('OneDrive did not confirm the complete save.');
     }catch(e){
       // A concurrent client or interrupted successful upload may have committed this revision.
       if(e.code===409||e.code===412){
