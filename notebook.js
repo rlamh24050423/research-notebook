@@ -26,7 +26,7 @@ const pad = value => String(value).padStart(2,'0');
 const imageData = data => typeof data==='string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\r\n]+$/i.test(data);
 let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNoteDate)},deletedDates:[]};
 let tab='overview', editingDocument=false, documentPage=0, documentObserver;
-let photoDate='', printSelection=null, imagePending=false;
+let photoDate='', printSelection=null, imagePending=false, clipboardReading=false;
 let selected=new Map(), anchors=new Map(), folds=new Map(), archiveYears=new Set(), archiveMonths=new Set(), activeDrag=null;
 let menuDate='', menuTrigger=null, copyMode='note';
 function records(items){
@@ -597,7 +597,7 @@ function overviewMarkup(n){
       return todoCard('batches/'+batch.id+'/checked',batch.checked,details,'','Mark '+batch.name+' complete');
     }).join('')+n.tasks.map(manualTaskMarkup).join('')+
     '</div><div class="actions" style="margin-top:10px">'+action('add-task','+ To-Do','','primary')+'</div>';
-  const photos=n.photos.length?'<div class="photos">'+n.photos.map(photo=>'<figure class="photo"><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||photo.name)+'"><figcaption><span>'+esc(photo.name)+'</span>'+remove('remove-photo',photo.id,'Delete photo')+'</figcaption>'+input('Caption',photo.caption,'photos/'+photo.id+'/caption')+'</figure>').join('')+'</div>':'';
+  const photos=n.photos.length?'<div class="photos">'+n.photos.map(photo=>'<figure class="photo"><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||'Result photo')+'"><figcaption>'+remove('remove-photo',photo.id,'Delete photo')+'</figcaption>'+input('Caption',photo.caption,'photos/'+photo.id+'/caption')+'</figure>').join('')+'</div>':'';
   const results='<div class="result-editor">'+area('Results & Interpretation',n.results,'results')+photos+
     '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></div>';
   return '<div class="stack">'+section('Note Details','<div class="fields">'+input('Record Title',n.title,'title',{full:true})+
@@ -783,13 +783,18 @@ function documentContent(n){
     (n.discussion.trim()?'<section><h2>Discussion</h2><p>'+esc(n.discussion)+'</p></section>':'')+
     (n.future.trim()?'<section><h2>Future Plan</h2><p>'+esc(n.future)+'</p></section>':'');
 }
+function photoRows(photos){
+  const rows=[];
+  for(let i=0;i<photos.length;i+=3) rows.push(photos.slice(i,i+3));
+  return rows;
+}
 function documentPhotos(photos,editable=false){
   if(!photos.length) return '';
-  return '<div class="doc-photos">'+photos.map(photo=>{
+  return '<div class="doc-photos">'+photoRows(photos).map(row=>'<div class="doc-photo-row">'+row.map(photo=>{
     const caption=editable?input('Caption',photo.caption,'photos/'+photo.id+'/caption')+remove('remove-photo',photo.id,'Delete photo'):
-      esc(photo.caption||photo.name);
-    return '<figure><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||photo.name)+'"><figcaption>'+caption+'</figcaption></figure>';
-  }).join('')+'</div>';
+      esc(photo.caption);
+    return '<figure><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||'Result photo')+'">'+(editable||caption?'<figcaption>'+caption+'</figcaption>':'')+'</figure>';
+  }).join('')+'</div>').join('')+'</div>';
 }
 function documentEditorMarkup(n){
   const experiments=n.batches.map(batch=>{
@@ -828,9 +833,14 @@ function updateDocumentPages(delta=0){
   const columns=viewport.firstElementChild;
   const gap=parseFloat(getComputedStyle(columns).columnGap)||0;
   const width=viewport.getBoundingClientRect().width;
-  // One full-width column per landscape page. Overflow columns become subsequent pages.
+  // One full-width column per portrait page. Overflow columns become subsequent pages.
   const step=width+gap;
-  const overflow=Math.max(0,columns.scrollWidth-width);
+  const origin=columns.getBoundingClientRect().left;
+  let right=columns.scrollWidth;
+  for(const element of columns.querySelectorAll('h1,h2,h3,p,figure,figcaption,img,.plate-card')){
+    for(const rect of element.getClientRects()) right=Math.max(right,rect.right-origin);
+  }
+  const overflow=Math.max(0,right-width);
   const pages=1+Math.max(0,Math.ceil((overflow-2)/step));
   viewport.style.setProperty('--spread-end',((pages-1)*step+width-1)+'px');
   documentPage=Math.min(pages-1,Math.max(0,documentPage+delta));
@@ -867,12 +877,15 @@ function watchDocumentPages(){
     documentObserver=new ResizeObserver(refresh);
     documentObserver.observe(container);
   }
+  const refreshImages=()=>{if(container.isConnected) requestAnimationFrame(()=>{if(container.isConnected) updateDocumentPages();});};
   for(const image of container.querySelectorAll('img')){
     if(!image.complete){
-      image.addEventListener('load',()=>updateDocumentPages(),{once:true});
-      image.addEventListener('error',()=>updateDocumentPages(),{once:true});
+      image.addEventListener('load',refreshImages,{once:true});
+      image.addEventListener('error',refreshImages,{once:true});
     }
+    if(typeof image.decode==='function') image.decode().then(refreshImages,refreshImages);
   }
+  refreshImages();
 }
 function renderView(){
   documentObserver?.disconnect();
@@ -1068,7 +1081,7 @@ view.addEventListener('input',event=>{
   if(kind==='maps'&&field==='title') element.closest('.map').querySelector('.layout-title').textContent=value||mapTypes[mapById(id).type];
   if(kind==='photos'&&field==='caption'){
     const photo=collectionItem(kind,id);
-    element.closest('figure').querySelector('img').alt=value||photo.name;
+    element.closest('figure').querySelector('img').alt=value||'Result photo';
   }
   if(kind==='title'){
     const row=$('archive').querySelector('[aria-current=date]');
@@ -1305,8 +1318,12 @@ view.addEventListener('click',async event=>{
       if(mapHasData(map)&&!await requestApproval('Delete this layout and its assignments?','Delete')) return;
       n.maps=n.maps.filter(layout=>layout.id!==id);selected.delete(id);anchors.delete(id);break;
     case 'add-photos':
-      if(imagePending) return;
-      photoDate=n.date;$('photoFiles').click();return;
+      if(imagePending||clipboardReading) return;
+      photoDate=n.date;
+      $('photoPasteTarget').value='';
+      $('photoHint').textContent='';
+      $('photoDialog').showModal();
+      $('photoPasteTarget').focus();return;
     case 'remove-photo':
       if(!await requestApproval('Remove this photo from the note?','Delete')) return;
       n.photos=n.photos.filter(photo=>photo.id!==id);break;
@@ -1327,25 +1344,84 @@ function readPhoto(file){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
     reader.onload=()=>{
-      if(imageData(reader.result)) resolve({id:newId(),name:file.name,caption:'',data:reader.result});
+      if(imageData(reader.result)) resolve({id:newId(),name:file.name||'',caption:'',data:reader.result});
       else reject(Error('Unsupported photo format.'));
     };
     reader.onerror=()=>reject(reader.error);
     reader.readAsDataURL(file);
   });
 }
-$('photoFiles').addEventListener('change',async event=>{
-  const files=[...event.target.files],target=state.notes[photoDate];
-  event.target.value='';
-  if(!files.length||!target) return;
+async function attachPhotos(files,date){
+  const target=state.notes[date];
+  if(!files.length||!target||imagePending||conflictDates.length) return false;
   imagePending=true;updateHistoryControls();notice('Adding photos…');
   try{
-    const photos=await Promise.allSettled(files.map(readPhoto)), accepted=photos.filter(item=>item.status==='fulfilled').map(item=>item.value);
+    const photos=await Promise.allSettled(files.map(readPhoto));
+    const accepted=photos.filter(item=>item.status==='fulfilled').map(item=>item.value);
+    // Do not write into a stale note if a sync operation replaced it.
+    if(state.notes[date]!==target||conflictDates.length){
+      notice('The note changed while adding photos. Please try again.');
+      return false;
+    }
+    if(!accepted.length){notice('No supported image could be read.');return false;}
     target.photos.push(...accepted);
-    if(accepted.length) save();
+    save();
     if(activeNote()===target&&(tab==='overview'||tab==='document')) renderView();
     notice(accepted.length===files.length?accepted.length+' photo(s) added.':accepted.length+' added. '+(files.length-accepted.length)+' could not be read.');
-  }finally{imagePending=false;updateHistoryControls();}
+    return true;
+  }finally{
+    imagePending=false;updateHistoryControls();
+    if(manualSavePending) syncCycle();
+  }
+}
+function pastedImages(data){
+  if(!data) return [];
+  const items=Array.from(data.items||[]).filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);
+  return items.length?items:Array.from(data.files||[]).filter(file=>file.type.startsWith('image/'));
+}
+async function acceptDialogPhotos(files,date){
+  if(!files.length||imagePending||!$('photoDialog').open) return;
+  $('photoDialog').close();
+  await attachPhotos(files,date);
+}
+$('photoChooseFiles').addEventListener('click',()=>{
+  if(!imagePending&&!clipboardReading) $('photoFiles').click();
+});
+$('photoFiles').addEventListener('change',async event=>{
+  const files=Array.from(event.target.files||[]),date=photoDate;
+  event.target.value='';
+  if(files.length) await acceptDialogPhotos(files,date);
+});
+$('photoDialog').addEventListener('paste',async event=>{
+  event.preventDefault();
+  if(imagePending||clipboardReading) return;
+  const files=pastedImages(event.clipboardData);
+  if(!files.length){$('photoHint').textContent='No image found. Copy an image, not its link, and paste again.';return;}
+  await acceptDialogPhotos(files,photoDate);
+});
+$('photoPasteTarget').addEventListener('input',event=>{event.target.value='';});
+$('photoPasteButton').addEventListener('click',async ()=>{
+  if(imagePending||clipboardReading) return;
+  const dialog=$('photoDialog'), date=photoDate, hint=$('photoHint');
+  if(!navigator.clipboard?.read){
+    hint.textContent='Paste into the box below using Ctrl or Command + V, or touch and hold and choose Paste.';
+    $('photoPasteTarget').focus();return;
+  }
+  clipboardReading=true;$('photoPasteButton').disabled=true;$('photoChooseFiles').disabled=true;
+  try{
+    const files=[];
+    for(const item of await navigator.clipboard.read()){
+      const mime=item.types.find(type=>type.startsWith('image/'));
+      if(mime) files.push(await item.getType(mime));
+    }
+    if(!dialog.open||date!==photoDate) return;
+    if(!files.length){hint.textContent='No image found on the clipboard.';$('photoPasteTarget').focus();return;}
+    await acceptDialogPhotos(files,date);
+  }catch(error){
+    if(dialog.open){hint.textContent='Clipboard access is unavailable. Paste into the box below instead.';$('photoPasteTarget').focus();}
+  }finally{
+    clipboardReading=false;$('photoPasteButton').disabled=false;$('photoChooseFiles').disabled=false;
+  }
 });
 function download(name,content,type){
   const url=URL.createObjectURL(content instanceof Blob?content:new Blob([content],{type}));
@@ -1378,7 +1454,7 @@ function selectExportDates(dates,mode,from,to,chosen){
   }
   return dates.filter(date=>chosen.includes(date));
 }
-const PDF_PAPER={width:841.89,height:595.28,margin:34,gap:28,scale:2.5};
+const PDF_PAPER={width:595.28,height:841.89,margin:34,scale:2.5};
 function pdfLines(context,value,width){
   const lines=[];
   for(const paragraph of String(value??'').split(/\r?\n/)){
@@ -1430,6 +1506,7 @@ async function drawNotebookSheets(notes){
     finish();fresh();
   }
   function text(value,size=9,bold=false,spacing=4){
+    size*=10/9;
     font(size,bold);
     const step=size*1.52;
     for(const line of pdfLines(context,value,columns)){
@@ -1510,16 +1587,40 @@ async function drawNotebookSheets(notes){
     if(note.results||note.photos.length){
       heading('Results & Interpretation');
       if(note.results) text(note.results);
-      for(const photo of note.photos){
-        const image=await pdfPhoto(photo);
-        const caption=photo.caption||photo.name;
-        if(!image){text(caption+' (image unavailable)',8);continue;}
-        const ratio=Math.min(columns/image.naturalWidth,195/image.naturalHeight);
-        const drawHeight=image.naturalHeight*ratio;
-        fit(drawHeight+12);
-        context.drawImage(image,x,y,image.naturalWidth*ratio,drawHeight);
-        y+=drawHeight+3;
-        text(caption,8);
+      const photoGap=8, photoWidth=(columns-2*photoGap)/3;
+      const captionSize=8*10/9, captionStep=captionSize*1.52, rowGap=7;
+      for(const row of photoRows(note.photos)){
+        const items=await Promise.all(row.map(async photo=>{
+          const image=await pdfPhoto(photo);
+          const caption=image?photo.caption:(photo.caption?photo.caption+' (image unavailable)':'Image unavailable');
+          font(captionSize);
+          const lines=caption?pdfLines(context,caption,photoWidth):[];
+          const ratio=image?Math.min(photoWidth/image.naturalWidth,(230*72/25.4)/image.naturalHeight):0;
+          return {image,width:image?image.naturalWidth*ratio:0,height:image?image.naturalHeight*ratio:0,lines};
+        }));
+        const rowHeight=Math.max(...items.map(item=>item.height+(item.lines.length?3+item.lines.length*captionStep:0)))+rowGap;
+        // Keep normal photo rows together; unusually long captions continue onto another page.
+        fit(Math.min(rowHeight,limit-margin));
+        const top=y;
+        items.forEach((item,index)=>{
+          const left=margin+index*(photoWidth+photoGap);
+          if(item.image) context.drawImage(item.image,left,top,item.width,item.height);
+          item.cursor=top+item.height+(item.lines.length?3:0);
+        });
+        while(true){
+          let pending=false;
+          font(captionSize);context.fillStyle='#202020';
+          items.forEach((item,index)=>{
+            const left=margin+index*(photoWidth+photoGap);
+            while(item.lines.length&&item.cursor+captionStep<=limit){
+              context.fillText(item.lines.shift(),left,item.cursor);
+              item.cursor+=captionStep;
+            }
+            if(item.lines.length) pending=true;
+          });
+          if(!pending){y=Math.max(...items.map(item=>item.cursor))+rowGap;break;}
+          finish();fresh();items.forEach(item=>{item.cursor=margin;});
+        }
       }
     }
     if(note.discussion.trim()){heading('Discussion');text(note.discussion);}

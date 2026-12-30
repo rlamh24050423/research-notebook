@@ -14,7 +14,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; manifest-src 'self'; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.onedrive.com https://*.onedrive.live.com https://*.storage.live.com https://*.sharepoint.com https://*.microsoft.com https://*.microsoftpersonalcontent.com https://microsoftpersonalcontent.com; frame-src https://login.microsoftonline.com; object-src 'none'; base-uri 'none'">
 <script src="./theme-init.js"></script>
 
-<link rel="stylesheet" href="./style.css?v=20261230-7">
+<link rel="stylesheet" href="./style.css?v=20261230-9">
 </head>
 <body>
 <header class="mast"><div class="mast-inner"><div class="brand"><h1>Research Notebook</h1></div><div class="header-tools"><div class="sync-top"><span id="saveStatus" class="save" role="status">Loading Research Notebook…</span></div>
@@ -37,6 +37,13 @@
 <input type="file" id="backupFile" accept=".json,application/json" hidden>
 <dialog id="accountDialog"><h2>OneDrive Account</h2><p id="accountName" class="muted"></p><p>Use the same Microsoft account on all your devices.</p><p id="accountStatus" class="notice" role="status"></p><div class="actions footer"><button type="button" id="reconnect">Reconnect</button><button type="button" id="signOut">Sign out of notebook</button><button type="button" data-close="accountDialog">Done</button></div></dialog>
 <input type="file" id="photoFiles" accept="image/*" multiple hidden>
+<dialog id="photoDialog" aria-labelledby="photoDialogTitle">
+  <h2 id="photoDialogTitle">Add Photos</h2>
+  <div class="actions"><button type="button" id="photoChooseFiles" class="primary">Choose Files</button><button type="button" id="photoPasteButton">Paste Image</button></div>
+  <label class="field photo-paste-field">Paste a copied image<textarea id="photoPasteTarget" rows="3" placeholder="Ctrl or Command + V · or touch and hold to paste" autocomplete="off" spellcheck="false"></textarea></label>
+  <p id="photoHint" class="notice" role="status"></p>
+  <div class="actions footer"><button type="button" data-close="photoDialog">Cancel</button></div>
+</dialog>
 <div id="archiveMenu" class="archive-menu" role="menu" aria-label="Note actions" hidden><button type="button" id="deleteDate" role="menuitem" class="remove">Delete</button></div>
 <dialog id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage"><form method="dialog"><h2 id="confirmTitle">Confirm</h2><p id="confirmMessage"></p><div class="actions footer"><button value="cancel" autofocus>Cancel</button><button id="confirmAction" value="approve" class="danger">Confirm</button></div></form></dialog>
 <dialog id="dateDialog"><form id="dateForm"><h2>Open Note</h2><label class="field">Date<input type="date" id="newDate" min="2026-12-01" required></label><div class="actions footer"><button type="button" data-close="dateDialog">Cancel</button><button class="primary">Open</button></div></form></dialog>
@@ -44,5 +51,5 @@
 <dialog id="exportDialog"><form id="exportForm"><h2>Export</h2><div class="export-options"><label class="choice"><input name="mode" type="radio" value="dates" checked> Select dates</label><label class="choice"><input name="mode" type="radio" value="range"> Date range</label></div><div id="exportDates" class="export-dates"></div><div id="exportRange" class="fields" hidden><label class="field">From<input id="exportFrom" type="date"></label><label class="field">To<input id="exportTo" type="date"></label></div><p id="exportHint" class="notice" role="status"></p><div class="actions footer"><button type="button" data-close="exportDialog">Cancel</button><button type="submit" id="exportPDF" class="primary">Download PDF</button></div></form></dialog>
 
 
-<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js?v=20261230-5"></script><script src="./graph-store.js?v=20261230-3"></script><script src="./notebook.js?v=20261230-7"></script><script src="./theme.js"></script></body>
+<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js?v=20261230-5"></script><script src="./graph-store.js?v=20261230-3"></script><script src="./notebook.js?v=20261230-9"></script><script src="./theme.js"></script></body>
 </html>
