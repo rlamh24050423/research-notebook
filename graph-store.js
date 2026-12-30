@@ -1,7 +1,7 @@
 // OneDrive app-folder storage. Never send bearer tokens to preauthenticated URLs.
 (function(root){
 'use strict';
-const GRAPH='https://graph.microsoft.com/v1.0', LIMIT=100*1024*1024;
+const GRAPH='https://graph.microsoft.com/v1.0', LIMIT=100*1024*1024, KEEP=5, CLEANUP_LIMIT=20;
 const RE=/^rn-(?:v2-)?rev-(\d{12})\.json$/;
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 function validState(s){return object(s)&&s.version===2&&typeof s.active==='string'&&object(s.notes)&&Array.isArray(s.deletedDates);}
@@ -80,6 +80,35 @@ class GraphStore {
     this.lastSeen=revision;this.lastId=latest.id;this.lastTag=latest.eTag;
     return {status:200,revision,state:data.state};
   }
+  async pruneAfterSave(saved,revision){
+    // Only prune after an acknowledged upload; never prune on reads or failed saves.
+    // A fresh full list must contain the just-saved revision as its newest item.
+    const items=await this.list();
+    const newest=items[0];
+    if(items.length<=KEEP||!newest||newest.revision!==revision||
+      newest.id!==saved.id||newest.size!==saved.size||
+      !saved.eTag||newest.eTag!==saved.eTag)return;
+    if(new Set(items.map(x=>x.revision)).size!==items.length||
+      new Set(items.map(x=>x.id)).size!==items.length)return;
+    // Require five distinct, complete-looking retained snapshots.
+    if(!items.slice(0,KEEP).every(x=>Number.isSafeInteger(x.size)&&x.size>0&&x.size<=LIMIT&&x.eTag))return;
+    // The current revision plus four predecessors are never deletion targets.
+    // Only recognized app-created snapshot names; zero-byte legacy placeholders
+    // and unrelated files (including manually exported backups) are excluded.
+    const older=items.slice(KEEP).reverse().slice(0,CLEANUP_LIMIT);
+    for(const old of older){
+      if(!RE.test(old.name)||!old.eTag||old.size<=0||old.revision>=items[KEEP-1].revision)continue;
+      try{
+        await this.graph('/me/drive/items/'+encodeURIComponent(old.id),{
+          method:'DELETE',headers:{'If-Match':old.eTag}
+        });
+      }catch(e){
+        if(e.code===404)continue; // Another updated device may have pruned it.
+        // Conflicts, lack of permission or throttling must not invalidate a valid save.
+        break;
+      }
+    }
+  }
   async write(base,state){
     if(!Number.isSafeInteger(base)||base<0||base>=999999999999||!validState(state))throw error('Invalid save.');
     const current=await this.read(base);
@@ -104,7 +133,8 @@ class GraphStore {
       throw e;
     }
     this.lastSeen=revision;this.lastId=item.id;this.lastTag=item.eTag;
-    // Retain all immutable revisions. No automatic deletion of research data.
+    // Cleanup is best-effort; failure must not invalidate the acknowledged save.
+    try{await this.pruneAfterSave(item,revision);}catch{}
     return {status:201,revision};
   }
   request(path,body){
