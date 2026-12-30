@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research Notebook</title>
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.onedrive.com https://*.onedrive.live.com https://*.storage.live.com https://*.sharepoint.com https://*.microsoft.com; frame-src https://login.microsoftonline.com; object-src 'none'; base-uri 'none'">
+<script src="./theme-init.js"></script>
+
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="mast"><div class="mast-inner"><div class="brand"><h1>Research Notebook</h1></div><div class="header-tools"><div class="sync-top"><span id="saveStatus" class="save" role="status">Connecting…</span></div>
+<div class="theme-switch" role="group" aria-label="Color theme">
+<button type="button" id="themeLight" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>Light</button>
+<button type="button" id="themeDark" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 14.2A8.8 8.8 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2Z"/></svg>Dark</button>
+</div></div></div></header>
+<section id="pairScreen" class="section sync-pair" hidden>
+  <h2>Connect to OneDrive</h2><p>Sign in with your personal Microsoft account. Your private notebook is stored in your OneDrive app folder.</p>
+  <div class="actions"><button type="button" id="pairSubmit" class="primary" disabled>Sign in with Microsoft</button></div>
+  <p id="pairStatus" class="notice" role="status"></p>
+</section>
+<div id="shell" class="shell" hidden>
+<aside class="sidebar"><div class="side-top"><h2>Date Archive</h2><button id="newNote" class="primary">+ Note</button></div><div id="archive" class="archive"></div><p class="side-hint">Notes are saved to your private OneDrive.</p></aside>
+<main><div class="record-header"><h2><time id="recordDate"></time></h2><div class="actions"><button type="button" id="undoAction" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)" disabled>Undo</button><button type="button" id="redoAction" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)" disabled>Redo</button><button type="button" id="manualSave" class="primary">Save</button><button id="copyPrevious">Copy Note</button><button id="backupNow">Backup</button><button id="importBackup">Import Backup</button><button id="connectionInfo">OneDrive Account</button></div></div>
+<div id="conflictBanner" class="section sync-conflict" hidden><p>Both devices changed the same date. <strong id="conflictDates"></strong></p><div class="actions"><button id="conflictBackup">Backup My Edits</button><button id="useMacCopy">Load OneDrive Copy</button></div></div>
+<nav class="tabs" id="tabs" aria-label="Notebook tabs" role="tablist"></nav><div id="view" role="tabpanel"></div><p id="notice" class="notice" role="status"></p></main></div>
+<footer class="signature">Made by YR</footer>
+<div id="printRoot" class="print-root"></div>
+<input type="file" id="backupFile" accept=".json,application/json" hidden>
+<dialog id="accountDialog"><h2>OneDrive Account</h2><p id="accountName" class="muted"></p><p>Use the same Microsoft account on all your devices.</p><p id="accountStatus" class="notice" role="status"></p><div class="actions footer"><button type="button" id="reconnect">Reconnect</button><button type="button" id="signOut">Sign out of notebook</button><button type="button" data-close="accountDialog">Done</button></div></dialog>
+<input type="file" id="photoFiles" accept="image/*" multiple hidden>
+<div id="archiveMenu" class="archive-menu" role="menu" aria-label="Note actions" hidden><button type="button" id="deleteDate" role="menuitem" class="remove">Delete</button></div>
+<dialog id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage"><form method="dialog"><h2 id="confirmTitle">Confirm</h2><p id="confirmMessage"></p><div class="actions footer"><button value="cancel" autofocus>Cancel</button><button id="confirmAction" value="approve" class="danger">Confirm</button></div></form></dialog>
+<dialog id="dateDialog"><form id="dateForm"><h2>Open Note</h2><label class="field">Date<input type="date" id="newDate" min="2026-12-01" required></label><div class="actions footer"><button type="button" data-close="dateDialog">Cancel</button><button class="primary">Open</button></div></form></dialog>
+<dialog id="copyDialog"><form id="copyForm"><h2 id="copyTitle">Copy Note</h2><label class="field">Source Date<select id="sourceDate" required></select></label><p id="copyHint" class="notice"></p><div class="actions footer"><button type="button" data-close="copyDialog">Cancel</button><button id="copySubmit" class="primary">Copy</button></div></form></dialog>
+<dialog id="exportDialog"><form id="exportForm"><h2>Export</h2><div class="export-options"><label class="choice"><input name="mode" type="radio" value="dates" checked> Select dates</label><label class="choice"><input name="mode" type="radio" value="range"> Date range</label></div><div id="exportDates" class="export-dates"></div><div id="exportRange" class="fields" hidden><label class="field">From<input id="exportFrom" type="date"></label><label class="field">To<input id="exportTo" type="date"></label></div><p id="exportHint" class="notice" role="status"></p><div class="actions footer"><button type="button" data-close="exportDialog">Cancel</button><button type="submit" id="exportPDF" class="primary">Download PDF</button></div></form></dialog>
+
+
+<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js"></script><script src="./graph-store.js"></script><script src="./notebook.js"></script><script src="./theme.js"></script></body>
+</html>

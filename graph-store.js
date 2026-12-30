@@ -1,0 +1,116 @@
+// OneDrive app-folder storage. Never send bearer tokens to preauthenticated URLs.
+(function(root){
+'use strict';
+const GRAPH='https://graph.microsoft.com/v1.0', CHUNK=5*1024*1024, LIMIT=100*1024*1024;
+const RE=/^rn-rev-(\d{12})\.json$/;
+const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+function validState(s){return object(s)&&s.version===2&&typeof s.active==='string'&&object(s.notes)&&Array.isArray(s.deletedDates);}
+function error(message,code){return Object.assign(new Error(message),{code});}
+function secureUrl(value,graph=false){
+  let u;try{u=new URL(value);}catch{throw error('Invalid Microsoft URL.');}
+  if(u.protocol!=='https:'||u.username||u.password||u.port) throw error('Invalid Microsoft URL.');
+  if(graph?u.origin!=='https://graph.microsoft.com'||!u.pathname.startsWith('/v1.0/'):
+    !['1drv.com','onedrive.com','onedrive.live.com','storage.live.com','sharepoint.com','microsoft.com'].some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))
+    throw error('Unexpected Microsoft storage URL.');
+  return u.href;
+}
+class GraphStore {
+  constructor(token,fetcher=globalThis.fetch.bind(globalThis)){this.token=token;this.fetch=fetcher;this.rootId=null;this.lastSeen=0;this.lastId=null;this.lastTag=null;}
+  async graph(path,options={}){
+    const url=secureUrl(path.startsWith('https:')?path:GRAPH+path,true);
+    const res=await this.fetch(url,{...options,cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+await this.token(),...options.headers}});
+    if(!res.ok)throw error('OneDrive request failed ('+res.status+').',res.status);
+    return res.status===204?null:res.json();
+  }
+  async folder(){
+    if(!this.rootId){
+      const item=await this.graph('/me/drive/special/approot?$select=id,folder');
+      if(!item?.id||!item.folder)throw error('OneDrive app folder unavailable.');
+      this.rootId=item.id;
+    }
+    return encodeURIComponent(this.rootId);
+  }
+  async list(){
+    const parent=await this.folder();
+    let next='/me/drive/items/'+parent+'/children?$select=id,name,file,eTag,size&$top=200', result=[];
+    const seen=new Set();
+    while(next){
+      if(seen.has(next))throw error('Repeated OneDrive page.');
+      seen.add(next);
+      const page=await this.graph(next);
+      if(!Array.isArray(page?.value))throw error('Invalid OneDrive folder response.');
+      for(const item of page.value){
+        const match=RE.exec(item.name||'');
+        if(match&&item.file&&item.id&&Number(match[1])>0)result.push({...item,revision:Number(match[1])});
+      }
+      next=page['@odata.nextLink']||null;
+    }
+    result.sort((a,b)=>b.revision-a.revision);
+    if(result[0]&&result[1]?.revision===result[0].revision)throw error('Duplicate cloud revisions.');
+    return result;
+  }
+  async read(since=null){
+    const items=await this.list(), latest=items[0], revision=latest?.revision||0;
+    if(revision<this.lastSeen||since!==null&&revision<since)throw error('Cloud revision missing. Do not overwrite; check OneDrive.');
+    if(latest&&revision===this.lastSeen&&this.lastId&&(latest.id!==this.lastId||this.lastTag&&latest.eTag&&latest.eTag!==this.lastTag))throw error('Cloud snapshot was replaced externally.');
+    if(since!==null&&revision===since)return {status:204};
+    if(!latest)return {status:200,revision:0,state:null};
+    if(latest.size>LIMIT)throw error('Cloud snapshot exceeds the 100 MB size limit.');
+    const meta=await this.graph('/me/drive/items/'+encodeURIComponent(latest.id)+'?$select=id,name,size,eTag,@microsoft.graph.downloadUrl');
+    if(meta.name!==latest.name||meta.id!==latest.id||meta.size>LIMIT||latest.eTag&&meta.eTag!==latest.eTag)throw error('Cloud snapshot changed; retry.');
+    const url=secureUrl(meta['@microsoft.graph.downloadUrl']);
+    const res=await this.fetch(url,{cache:'no-store',credentials:'omit',redirect:'error'});
+    if(!res.ok)throw error('OneDrive download failed ('+res.status+').',res.status);
+    const bytes=await res.arrayBuffer();if(bytes.byteLength>LIMIT)throw error('Cloud snapshot too large.');
+    let data;try{data=JSON.parse(new TextDecoder().decode(bytes));}catch{throw error('Cloud snapshot is not readable JSON.');}
+    if(data.revision!==revision||!validState(data.state))throw error('Cloud snapshot format is invalid.');
+    this.lastSeen=revision;this.lastId=latest.id;this.lastTag=latest.eTag;
+    return {status:200,revision,state:data.state};
+  }
+  async write(base,state){
+    if(!Number.isSafeInteger(base)||base<0||base>=999999999999||!validState(state))throw error('Invalid save.');
+    const current=await this.read(base);
+    if(current.status!==204)return {...current,status:409};
+    const revision=base+1,name='rn-rev-'+String(revision).padStart(12,'0')+'.json';
+    const bytes=new TextEncoder().encode(JSON.stringify({revision,state}));
+    if(bytes.length>LIMIT)throw error('Notebook exceeds 100 MB. Download a backup and reduce photo sizes.');
+    let item;
+    try{
+      const session=await this.graph('/me/drive/items/'+await this.folder()+':/'+name+':/createUploadSession',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item:{'@microsoft.graph.conflictBehavior':'fail',name}})
+      });
+      const url=secureUrl(session.uploadUrl);
+      for(let start=0;start<bytes.length;){
+        const end=Math.min(start+CHUNK,bytes.length);
+        const res=await this.fetch(url,{method:'PUT',credentials:'omit',redirect:'error',headers:{'Content-Type':'application/octet-stream','Content-Range':'bytes '+start+'-'+(end-1)+'/'+bytes.length},body:bytes.subarray(start,end)});
+        if(!res.ok)throw error('OneDrive upload failed ('+res.status+').',res.status);
+        const data=await res.json();
+        if(res.status===200||res.status===201){
+          if(end!==bytes.length||data.name!==name||!data.id)throw error('Unexpected upload result.');
+          item=data;break;
+        }
+        if(res.status!==202||!data.nextExpectedRanges?.some(r=>Number(r.split('-')[0])===end)||end===bytes.length)throw error('Unexpected upload range; retry.');
+        start=end;
+      }
+      if(!item)throw error('OneDrive did not confirm the save.');
+    }catch(e){
+      // A concurrent client or interrupted successful upload may have committed this revision.
+      if(e.code===409||e.code===412){
+        const latest=await this.read(base);
+        if(latest.status!==204)return {...latest,status:409};
+      }
+      throw e;
+    }
+    this.lastSeen=revision;this.lastId=item.id;this.lastTag=item.eTag;
+    // Retain all immutable revisions. No automatic deletion of research data.
+    return {status:201,revision};
+  }
+  request(path,body){
+    if(body!==undefined)return this.write(body.revision,body.state);
+    const match=/\?since=(\d+)$/.exec(path);
+    return this.read(match?Number(match[1]):null);
+  }
+}
+root.GraphStore=GraphStore;
+if(typeof module!=='undefined')module.exports={GraphStore};
+})(globalThis);

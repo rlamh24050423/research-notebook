@@ -1,0 +1,1577 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const view = $('view');
+const ARCHIVE_START = '2026-12-01';
+const tabs = [['overview','Overview'],['experiments','Experiments'],['staining','Staining Layout'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
+const mapTypes = {if96:'96-well Staining Plate',slide:'Glass Slide',qpcr:'96-well qRT-PCR Plate',if8:'Archived 8-well Plate'};
+const palette = ['#a97977','#ba9654','#77967a','#8b7da1','#658a9b'];
+const wellColors = ['#e6eee3','#f0e4f1','#faedd3','#dfeef3','#f7e5df','#e4e7f8'];
+const months = Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2024,i,1))));
+const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const newId = () => globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const record = object => object!==null&&typeof object==='object'&&!Array.isArray(object);
+const textFields = (data,keys) => Object.fromEntries(keys.map(key=>[key,String(data[key]??'')]));
+const dateValid = date => typeof date==='string'&&/^\d{4}-\d\d-\d\d$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
+const archiveDateValid = date => dateValid(date)&&date>=ARCHIVE_START;
+const calendarToday = today<ARCHIVE_START?ARCHIVE_START:today;
+const firstNoteDate = calendarToday.startsWith(ARCHIVE_START.slice(0,7))?calendarToday:ARCHIVE_START;
+const noteFor = date => ({date,title:'',objective:'',results:'',discussion:'',future:'',batches:[],tasks:[],maps:[],panels:[],photos:[],samples:[],targets:[]});
+const batchFor = () => ({id:newId(),name:'',start:'',samples:'',conditions:'',history:'',protocol:'',checked:false});
+const mapFor = type => ({id:newId(),type,title:'',columns:4,wells:{},...(type==='qpcr'?{sampleList:'',targetList:''}:{})});
+const activeNote = () => state.notes[state.active];
+const collectionItem = (kind,id) => activeNote()[kind].find(item=>item.id===id);
+const mapById = id => collectionItem('maps',id);
+const pad = value => String(value).padStart(2,'0');
+const imageData = data => typeof data==='string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\r\n]+$/i.test(data);
+let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNoteDate)},deletedDates:[]};
+let tab='overview', editingDocument=false, documentPage=0, documentObserver;
+let photoDate='', printSelection=null, imagePending=false;
+let selected=new Map(), anchors=new Map(), folds=new Map(), archiveYears=new Set(), archiveMonths=new Set(), activeDrag=null;
+let menuDate='', menuTrigger=null, copyMode='note';
+function records(items){
+  if(!Array.isArray(items)||items.some(item=>!record(item)||typeof item.id!=='string'||!item.id||item.id.includes('/'))||
+    new Set(items.map(item=>item.id)).size!==items.length) throw Error('A saved record contains an invalid list.');
+  return items;
+}
+function antibodiesOf(data){
+  if(!Array.isArray(data)) return [];
+  return data.filter(record).map(item=>textFields(item,['gene','host','wavelength']));
+}
+const antibodyText = rows => (rows||[]).map(row=>[row.gene,row.host,row.wavelength].filter(Boolean).join(' / ')).filter(Boolean).join('\n');
+function shape(map){
+  if(map.type==='slide') return {rows:2,columns:map.columns};
+  if(map.type==='if8') return {rows:2,columns:4};
+  return {rows:8,columns:12};
+}
+function coords(map){
+  const {rows,columns}=shape(map);
+  return Array.from({length:rows*columns},(_,i)=>String.fromCharCode(65+Math.floor(i/columns))+(i%columns+1));
+}
+function mapHasData(map){return Object.keys(map.wells).length>0||Object.keys(map.archivedWells||{}).length>0;}
+function dayValue(start,date){
+  if(!dateValid(start)||!dateValid(date)) return '—';
+  return 'Day '+Math.round((Date.parse(date)-Date.parse(start))/86400000);
+}
+function normalize(input){
+  if(!record(input)||![1,2].includes(input.version)||!record(input.notes)) throw Error('Choose a Research Notebook backup file.');
+  const legacy=input.version===1, notes={};
+  for(const [date,entry] of Object.entries(input.notes)){
+    if(!dateValid(date)||!record(entry)) throw Error('A saved note contains an invalid date.');
+    const n={...noteFor(date),...textFields(entry,['title','objective','results','discussion','future'])};
+    if(legacy){
+      n.future=String(entry.next??'');
+      n.legacy=textFields(entry,['observations','reference']);
+    }else if(record(entry.legacy)) n.legacy=entry.legacy;
+    n.batches=records(entry.batches).map(b=>({...textFields(b,['id','name','start','samples','conditions','history','protocol']),checked:b.checked===true,
+      ...(Array.isArray(b.clocks)?{clocks:b.clocks}:{}),
+      ...(typeof b.copiedFrom==='string'?{copiedFrom:b.copiedFrom}:{})}));
+    n.tasks=records(entry.tasks).map(t=>({...textFields(t,['id','text']),done:t.done===true}));
+    n.panels=records(entry.panels).map(p=>{
+      const panel={...textFields(p,['id','name']),antibodies:antibodiesOf(p.antibodies)};
+      if(legacy) panel.legacy=textFields(p,['primary','secondary','fluor','memo']);
+      else if(record(p.legacy)) panel.legacy=p.legacy;
+      return panel;
+    });
+    n.maps=records(entry.maps).map(m=>{
+      if(!Object.hasOwn(mapTypes,m.type)||!record(m.wells)) throw Error('A saved note contains an invalid plate.');
+      const map={...textFields(m,['id','title','type']),columns:Math.min(4,Math.max(1,Math.trunc(Number(m.columns))||4)),wells:{}};
+      for(const [oldKey,cell] of Object.entries(m.wells)){
+        const spot=legacy&&m.type==='slide'?Number(oldKey.slice(1))-1:-1;
+        const key=spot>=0?String.fromCharCode(65+Math.floor(spot/4))+(spot%4+1):oldKey;
+        if(!record(cell)) throw Error('A saved plate contains an invalid position.');
+        if(!coords(map).includes(key)){
+          (map.archivedWells??={})[oldKey]=cell;
+          continue;
+        }
+        const well=map.type==='qpcr'?textFields(cell,['sample','target']):{
+          ...textFields(cell,['sample','features']),antibodies:antibodiesOf(cell.antibodies)
+        };
+        if(legacy){
+          if(map.type!=='qpcr') well.features=String(cell.group??'');
+          well.legacy=textFields(cell,map.type==='qpcr'?['rep','group','memo']:['panel','memo']);
+        }else if(record(cell.legacy)) well.legacy=cell.legacy;
+        map.wells[key]=well;
+      }
+      if(map.type==='qpcr'){
+        for(const [field,key] of [['sample','sampleList'],['target','targetList']]){
+          const daily=Array.isArray(entry[field+'s'])?entry[field+'s'].map(item=>item?.name??''):[];
+          const used=Object.values(map.wells).map(well=>well[field]).filter(Boolean);
+          map[key]=typeof m[key]==='string'?m[key]:[...new Set([...daily.filter(Boolean),...used])].join(', ');
+        }
+      }
+      if(record(m.archivedWells)) map.archivedWells={...m.archivedWells,...map.archivedWells};
+      return map;
+    });
+    n.photos=legacy?[]:records(entry.photos).filter(p=>imageData(p.data)).map(p=>textFields(p,['id','name','caption','data']));
+    for(const kind of ['samples','targets']){
+      if(Array.isArray(entry[kind])) n[kind]=records(entry[kind]).map(item=>textFields(item,['id','name']));
+      else {
+        const field=kind==='samples'?'sample':'target';
+        const values=n.maps.filter(m=>m.type==='qpcr').flatMap(m=>Object.values(m.wells).map(w=>w[field])).filter(Boolean);
+        n[kind]=[...new Set(values)].map(name=>({id:newId(),name}));
+      }
+    }
+    notes[date]=n;
+  }
+  const available=Object.keys(notes).filter(archiveDateValid).sort();
+  const active=available.includes(input.active)?input.active:available.at(-1)||'';
+  const deletedDates=Array.isArray(input.deletedDates)?[...new Set(input.deletedDates.filter(date=>archiveDateValid(date)&&!Object.hasOwn(notes,date)))]:[];
+  return {version:2,active,notes,deletedDates};
+}
+function status(message,error=false){
+  const label=$('saveStatus');
+  const confirmed=message==='Saved to OneDrive'&&lastSavedAt!==null&&!error;
+  label.textContent=confirmed?message+' · '+lastSavedAt.toLocaleTimeString('en-GB',{hour12:false}):message;
+  label.title=confirmed?'Last successful save from this device: '+lastSavedAt.toLocaleString():'';
+  label.classList.toggle('error',error);
+}
+let cloudStore=null, serverRevision=0, syncedState=null, syncBusy=false, saveTimer=0, conflictDates=[];
+let syncDirty=false, manualSavePending=false, lastSavedAt=null;
+const sharedSnapshot = value => ({version:2,active:value.active,notes:value.notes,deletedDates:value.deletedDates});
+const clone = value => JSON.parse(JSON.stringify(value));
+const emptySnapshot = () => ({version:2,active:'',notes:{},deletedDates:[]});
+function dateEntry(snapshot,date){
+  return {note:snapshot.notes[date]||null,deleted:snapshot.deletedDates.includes(date)};
+}
+function same(left,right){
+  return JSON.stringify(left)===JSON.stringify(right);
+}
+
+// Undo/redo history is local to this open page. Store only changed dates;
+// applying remote records clears history rather than reverting another device.
+const HISTORY_LIMIT=40, HISTORY_BUDGET=24*1024*1024;
+const copyHistory=value=>typeof structuredClone==='function'?structuredClone(value):clone(value);
+let historyBase=copyHistory(sharedSnapshot(state)), undoHistory=[], redoHistory=[];
+function updateHistoryControls(){
+  const blocked=Boolean(conflictDates.length||imagePending||activeDrag);
+  $('undoAction').disabled=blocked||!undoHistory.length;
+  $('redoAction').disabled=blocked||!redoHistory.length;
+}
+function resetHistory(){
+  historyBase=copyHistory(sharedSnapshot(state));
+  undoHistory=[];redoHistory=[];updateHistoryControls();
+}
+function setDateEntry(target,date,entry){
+  if(entry.note) target.notes[date]=copyHistory(entry.note);
+  else delete target.notes[date];
+  target.deletedDates=target.deletedDates.filter(value=>value!==date);
+  if(entry.deleted) target.deletedDates.push(date);
+}
+function historyTextGroup(element){
+  if(!element||!element.matches('textarea,input[type=text],input:not([type])')) return '';
+  const field=element.dataset.bind||element.dataset.catalog;
+  const map=element.closest('.map')?.dataset.map||'';
+  return field?state.active+'|'+map+'|'+field:'';
+}
+function recordHistory(group=''){
+  const current=sharedSnapshot(state);
+  const dates=new Set([historyBase,current].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates]));
+  const changes=[];
+  for(const date of dates){
+    const before=dateEntry(historyBase,date),after=dateEntry(current,date);
+    if(!same(before,after)){
+      changes.push({date,before:copyHistory(before),after:copyHistory(after)});
+      setDateEntry(historyBase,date,after);
+    }
+  }
+  const beforeActive=historyBase.active;
+  historyBase.active=current.active;
+  if(!changes.length) return;
+  const now=Date.now(), last=undoHistory.at(-1);
+  if(group&&last?.group===group&&now-last.time<850&&changes.length===1&&last.changes.length===1&&last.changes[0].date===changes[0].date){
+    last.changes[0].after=changes[0].after;last.afterActive=current.active;last.time=now;
+    last.bytes=JSON.stringify(last.changes).length*2;
+    if(same(last.changes[0].before,last.changes[0].after)) undoHistory.pop();
+  }else{
+    undoHistory.push({changes,beforeActive,afterActive:current.active,group,time:now,bytes:JSON.stringify(changes).length*2});
+  }
+  redoHistory=[];
+  let total=undoHistory.reduce((sum,item)=>sum+item.bytes,0);
+  while(undoHistory.length>1&&(undoHistory.length>HISTORY_LIMIT||total>HISTORY_BUDGET)) total-=undoHistory.shift().bytes;
+  updateHistoryControls();
+}
+function applyHistory(redo=false){
+  if(conflictDates.length){notice('Resolve the sync conflict before using Undo or Redo.');return;}
+  if(imagePending||activeDrag){notice('Finish the current operation first.');return;}
+  const from=redo?redoHistory:undoHistory,to=redo?undoHistory:redoHistory;
+  const entry=from.at(-1);
+  if(!entry){notice(redo?'Nothing to redo.':'Nothing to undo.');return;}
+  // Never replace a date that no longer matches the expected local history.
+  if(entry.changes.some(item=>!same(dateEntry(state,item.date),redo?item.before:item.after))){
+    resetHistory();notice('History cleared because the record changed.');return;
+  }
+  const previousDate=state.active,focused=document.activeElement,
+    binding=focused?.dataset?.bind||'',catalog=focused?.dataset?.catalog||'',
+    mapId=focused?.closest?.('.map')?.dataset.map||'',caret=focused?.selectionStart;
+  from.pop();
+  for(const item of entry.changes) setDateEntry(state,item.date,redo?item.after:item.before);
+  const target=redo?entry.afterActive:entry.beforeActive;
+  if(target&&Object.hasOwn(state.notes,target)) state.active=target;
+  else if(!Object.hasOwn(state.notes,state.active)) state.active=Object.keys(state.notes).filter(archiveDateValid).sort().at(-1)||'';
+  if(state.active!==previousDate){tab='overview';editingDocument=false;documentPage=0;}
+  selected.clear();anchors.clear();activeDrag=null;
+  if(state.active) revealArchive(state.active);
+  // Prevent an undo/redo operation or subsequent typing from merging into an earlier group.
+  entry.group='';if(to.length) to.at(-1).group='';
+  to.push(entry);if(from.length) from.at(-1).group='';
+  historyBase=copyHistory(sharedSnapshot(state));
+  render();updateHistoryControls();
+  if(state.active===previousDate&&(binding||catalog)){
+    let editor;
+    if(binding){
+      focusBinding(binding);
+      editor=document.activeElement;
+    }else{
+      editor=[...view.querySelectorAll('[data-catalog]')].find(el=>el.dataset.catalog===catalog&&el.closest('.map')?.dataset.map===mapId);
+      editor?.focus();
+    }
+    if(typeof caret==='number'&&editor?.setSelectionRange){
+      try{const position=Math.min(caret,editor.value.length);editor.setSelectionRange(position,position);}catch{}
+    }
+  }
+  save(false);
+  notice(redo?'Redid the last change.':'Undid the last change.');
+}
+
+function mergeSnapshots(base,local,remote){
+  const dates=new Set([base,local,remote].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates]));
+  const merged=emptySnapshot(), conflicts=[];
+  merged.active=local.active;
+  for(const date of dates){
+    const before=dateEntry(base,date), mine=dateEntry(local,date), theirs=dateEntry(remote,date);
+    let result=mine;
+    if(same(before,mine)) result=theirs;
+    else if(!same(before,theirs)&&!same(mine,theirs)) conflicts.push(date);
+    if(result.note) merged.notes[date]=result.note;
+    else if(result.deleted) merged.deletedDates.push(date);
+  }
+  return {merged,conflicts};
+}
+async function request(path,body){
+  if(!cloudStore) throw Error('Sign in to Microsoft first.');
+  return cloudStore.request(path,body);
+}
+function applySnapshot(shared){
+  const currentDate=state.active;
+  state=normalize(shared);
+  if(Object.hasOwn(state.notes,currentDate)) state.active=currentDate;
+  if(state.active!==currentDate){
+    selected.clear();anchors.clear();activeDrag=null;documentPage=0;
+    editingDocument=false;tab='overview';
+  }
+  if(state.active) revealArchive(state.active);
+  else revealArchive(ARCHIVE_START);
+  resetHistory();
+  render();
+}
+function save(group=''){
+  if(group!==false) recordHistory(group);
+  syncDirty=true;
+  if(conflictDates.length) return;
+  status('Saving to OneDrive…');
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(syncCycle,1500);
+}
+function requestManualSave(){
+  if(conflictDates.length){status('Same date edited on both devices',true);return;}
+  if(!syncedState){status('Connect to OneDrive before saving',true);return;}
+  manualSavePending=true;
+  clearTimeout(saveTimer);
+  status(imagePending?'Waiting for photos…':'Saving to OneDrive…');
+  syncCycle();
+}
+function showConflict(dates){
+  manualSavePending=false;
+  conflictDates=dates;
+  updateHistoryControls();
+  $('conflictBanner').hidden=false;
+  $('conflictDates').textContent=dates.join(', ');
+  status('Same date edited on both devices',true);
+}
+function fieldIsActive(){
+  return Boolean(document.activeElement?.matches('input, textarea, select, [contenteditable]'));
+}
+async function syncCycle(){
+  if(syncBusy||!syncedState||conflictDates.length) return;
+  if(manualSavePending){
+    if(imagePending){status('Waiting for photos…');return;}
+    manualSavePending=false;
+    syncDirty=true;
+    clearTimeout(saveTimer);
+    status('Saving to OneDrive…');
+  }
+  const writing=syncDirty;
+  if(!writing&&(fieldIsActive()||imagePending||activeDrag||document.querySelector('dialog[open]'))) return;
+  syncBusy=true;
+  try{
+    if(writing){
+      const snapshot=clone(sharedSnapshot(state));
+      const unchanged=same(snapshot,syncedState);
+      let reply=unchanged?await request('/api/notes?since='+serverRevision):await request('/api/notes',{revision:serverRevision,state:snapshot});
+      if(unchanged) reply=reply.status===204?{status:200,revision:serverRevision}:{...reply,status:409};
+      if(reply.status===409){
+        const remote=reply.state?normalize(reply.state):emptySnapshot();
+        const {merged,conflicts}=mergeSnapshots(syncedState,sharedSnapshot(state),remote);
+        if(conflicts.length){showConflict(conflicts);return;}
+        const focused=fieldIsActive();
+        if(focused&&!same(dateEntry(state,state.active),dateEntry(merged,state.active))) return;
+        syncedState=remote;serverRevision=reply.revision;
+        if(focused){state=normalize(merged);resetHistory();}
+        else applySnapshot(merged);
+        syncDirty=true;
+        return;
+      }
+      syncedState=snapshot;
+      serverRevision=reply.revision;
+      lastSavedAt=new Date();
+      const current=sharedSnapshot(state);
+      syncDirty=!same(current,snapshot);
+      if(syncDirty){clearTimeout(saveTimer);saveTimer=setTimeout(syncCycle,1500);}
+    }else{
+      const reply=await request('/api/notes?since='+serverRevision);
+      if(reply.status!==204&&!syncDirty&&!fieldIsActive()&&!imagePending&&!activeDrag&&!document.querySelector('dialog[open]')){
+        syncedState=reply.state?normalize(reply.state):emptySnapshot();
+        serverRevision=reply.revision;
+        lastSavedAt=null;
+        applySnapshot(syncedState);
+      }
+    }
+    status(syncDirty||manualSavePending?'Saving to OneDrive…':(lastSavedAt?'Saved to OneDrive':'OneDrive up to date'));
+  }catch(error){
+    status(error.code===401?'Sign-in required · OneDrive Account':(syncDirty?'Not saved · keep page open or use Backup':'OneDrive unavailable'),true);$('saveStatus').title=error.message;
+  }finally{
+    syncBusy=false;
+    if(manualSavePending&&!conflictDates.length&&!imagePending){
+      clearTimeout(saveTimer);
+      saveTimer=setTimeout(syncCycle,0);
+    }
+  }
+}
+async function openSharedNotebook(){
+  const reply=await request('/api/notes');
+  syncedState=reply.state?normalize(reply.state):emptySnapshot();
+  serverRevision=reply.revision;
+  if(reply.state) applySnapshot(syncedState);
+  else{
+    revealArchive(state.active);
+    resetHistory();
+    render();
+  }
+  $('pairScreen').hidden=true;
+  $('shell').hidden=false;
+  status('Connected to OneDrive');
+}
+async function initialize(){
+  $('pairScreen').hidden=false;
+  status('Sign in to OneDrive');
+  try{
+    if(!window.RNAuth) throw Error('Build the website first (see START_HERE).');
+    const account=await window.RNAuth.initialize();
+    $('pairSubmit').disabled=false;
+    if(account){
+      cloudStore=new GraphStore(()=>window.RNAuth.token());
+      await openSharedNotebook();
+    }
+  }catch(error){$('pairStatus').textContent=error.message;}
+}
+$('pairSubmit').addEventListener('click',async ()=>{
+  const button=$('pairSubmit');
+  if(button.disabled)return;
+  button.disabled=true;
+  $('pairStatus').textContent='Connecting to Microsoft…';
+  try{
+    await window.RNAuth.login();
+    cloudStore=new GraphStore(()=>window.RNAuth.token());
+    await openSharedNotebook();
+  }catch(error){$('pairStatus').textContent='Sign-in or OneDrive connection failed. '+(error.message||'Allow pop-ups and try again.');}
+  finally{button.disabled=false;}
+});
+$('connectionInfo').addEventListener('click',()=>{
+  $('accountName').textContent=window.RNAuth.account?.username||'Microsoft account';
+  $('accountStatus').textContent='';
+  $('accountDialog').showModal();
+});
+$('reconnect').addEventListener('click',async ()=>{
+  const button=$('reconnect');
+  button.disabled=true;$('signOut').disabled=true;
+  $('accountStatus').textContent='Reconnecting…';
+  try{
+    await window.RNAuth.login();
+    $('accountDialog').close();
+    syncCycle();
+  }catch(error){$('accountStatus').textContent='Reconnect failed. Allow pop-ups and use the same account.';}
+  finally{button.disabled=false;$('signOut').disabled=false;}
+});
+$('signOut').addEventListener('click',async ()=>{
+  if(syncBusy||syncDirty||manualSavePending||imagePending||conflictDates.length){
+    $('accountStatus').textContent='Save pending edits or download a Backup first. Sign-out is blocked while edits are unsaved.';return;
+  }
+  $('signOut').disabled=true;$('reconnect').disabled=true;
+  try{await window.RNAuth.logout();}
+  catch(error){$('accountStatus').textContent='Could not sign out.';$('signOut').disabled=false;$('reconnect').disabled=false;}
+});
+$('backupNow').addEventListener('click',()=>download('Research_Notebook_Backup_'+today+'.json',JSON.stringify(state,null,2),'application/json'));
+$('undoAction').addEventListener('click',()=>applyHistory(false));
+$('redoAction').addEventListener('click',()=>applyHistory(true));
+document.addEventListener('keydown',event=>{
+  if(event.defaultPrevented||event.isComposing||event.altKey||!(event.ctrlKey||event.metaKey)||$('shell').hidden) return;
+  const key=event.key.toLowerCase();
+  if(key!=='z'&&key!=='y') return;
+  // Browser-native editing for unsaved form fields/dialogs; notebook fields use the journal.
+  const target=event.target;
+  if(document.querySelector('dialog[open]')||target?.matches?.('input,textarea,[contenteditable]')&&!target.dataset.bind&&!target.dataset.catalog) return;
+  event.preventDefault();
+  applyHistory(key==='y'||event.shiftKey);
+});
+$('manualSave').addEventListener('click',requestManualSave);
+$('importBackup').addEventListener('click',()=>$('backupFile').click());
+$('backupFile').addEventListener('change',async event=>{
+  const file=event.target.files[0];
+  event.target.value='';
+  if(!file) return;
+  try{
+    if(conflictDates.length) throw Error('Resolve the sync conflict before importing.');
+    const imported=normalize(JSON.parse(await file.text()));
+    let added=0, skipped=0;
+    for(const [date,note] of Object.entries(imported.notes)){
+      if(Object.hasOwn(state.notes,date)&&noteHasContent(state.notes[date])){skipped++;continue;}
+      state.notes[date]=note;
+      state.deletedDates=state.deletedDates.filter(deleted=>deleted!==date);
+      added++;
+    }
+    if(added){
+      state.active=Object.hasOwn(imported.notes,imported.active)&&archiveDateValid(imported.active)?imported.active:
+        Object.keys(state.notes).filter(archiveDateValid).sort().at(-1)||'';
+      tab='overview'; editingDocument=false; documentPage=0;
+      selected.clear();anchors.clear();activeDrag=null;
+      if(state.active) revealArchive(state.active);
+      render();save();
+    }
+    notice('Imported '+added+' note(s).'+(skipped?' Kept '+skipped+' existing date(s).':''));
+  }catch(error){notice('Import failed: '+error.message);}
+});
+$('conflictBackup').addEventListener('click',()=>download('Research_Notebook_Unsynced_'+today+'.json',JSON.stringify(state,null,2),'application/json'));
+$('useMacCopy').addEventListener('click',async ()=>{
+  if(!await requestApproval('Load the OneDrive copy and discard edits still pending on this device? Download a Backup first if you want to keep them.','Load OneDrive Copy')) return;
+  try{
+    const reply=await request('/api/notes');
+    const remote=reply.state?normalize(reply.state):emptySnapshot();
+    const {merged,conflicts}=mergeSnapshots(syncedState,sharedSnapshot(state),remote);
+    for(const date of conflicts){
+      const incoming=dateEntry(remote,date);
+      if(incoming.note) merged.notes[date]=incoming.note;
+      else delete merged.notes[date];
+      merged.deletedDates=merged.deletedDates.filter(deleted=>deleted!==date);
+      if(incoming.deleted) merged.deletedDates.push(date);
+    }
+    syncedState=remote;serverRevision=reply.revision;
+    conflictDates=[];$('conflictBanner').hidden=true;
+    applySnapshot(merged);save();
+  }catch(error){status(error.message,true);}
+});
+setInterval(syncCycle,20000);
+window.addEventListener('focus',syncCycle);
+document.addEventListener('visibilitychange',()=>{if(syncDirty) syncCycle();});
+window.addEventListener('beforeunload',event=>{
+  if(syncDirty||manualSavePending||imagePending){event.preventDefault();event.returnValue='';}
+});
+function revealArchive(date){
+  archiveYears.add(date.slice(0,4));
+  archiveMonths.add(date.slice(0,7));
+}
+function openDate(date){
+  if(!archiveDateValid(date)) return;
+  state.notes[date]??=noteFor(date);
+  state.deletedDates=state.deletedDates.filter(deleted=>deleted!==date);
+  state.active=date;
+  selected.clear();anchors.clear();activeDrag=null;
+  tab='overview';editingDocument=false;documentPage=0;
+  revealArchive(date);
+  save();render();
+}
+function action(name,label,id='',className='',description=''){
+  const hint=description?' aria-label="'+esc(description)+'" title="'+esc(description)+'"':'';
+  return '<button type="button" class="'+className+'" data-action="'+name+'" data-id="'+esc(id)+'"'+hint+'>'+label+'</button>';
+}
+function remove(name,id,label){
+  return '<button type="button" class="icon remove" aria-label="'+esc(label)+'" title="'+esc(label)+'" data-action="'+name+'" data-id="'+esc(id)+'">×</button>';
+}
+function input(label,value,bind,{type='text',full=false}={}){
+  return '<label class="field'+(full?' full':'')+'">'+esc(label)+'<input type="'+type+'" data-bind="'+esc(bind)+'" value="'+esc(value)+'"></label>';
+}
+function area(label,value,bind,full=false){
+  return '<label class="field'+(full?' full':'')+'">'+esc(label)+'<textarea data-bind="'+esc(bind)+'">'+esc(value)+'</textarea></label>';
+}
+function batchHasContent(batch){
+  return [batch.name,batch.start,batch.samples,batch.conditions,batch.history,batch.protocol].some(value=>value.trim());
+}
+function previousDates(target,mode){
+  return Object.keys(state.notes).filter(date=>{
+    if(!archiveDateValid(date)||date>=target) return false;
+    const note=state.notes[date];
+    return mode==='experiments'?note.batches.some(batchHasContent):noteHasContent(note);
+  }).sort().reverse();
+}
+function noteHasContent(n){
+  return Boolean(n.title||n.objective||n.results||n.discussion||n.future||n.batches.length||n.tasks.length||n.maps.length||n.panels.length||n.photos.length||n.samples.some(item=>item.name.trim())||n.targets.some(item=>item.name.trim())||Object.values(n.legacy||{}).some(Boolean));
+}
+function renderArchive(){
+  const dates=Object.keys(state.notes).filter(archiveDateValid);
+  const recordedMonths=new Set([ARCHIVE_START.slice(0,7),...dates.map(date=>date.slice(0,7))]);
+  const years=new Set([...recordedMonths].map(month=>month.slice(0,4)));
+  $('archive').innerHTML=[...years].sort().map(yearId=>{
+    return '<details class="year" data-year="'+yearId+'"'+(archiveYears.has(yearId)?' open':'')+'><summary>'+yearId+'</summary><div class="year-body">'+months.map((name,index)=>{
+      const prefix=yearId+'-'+pad(index+1), count=dates.filter(date=>date.startsWith(prefix+'-')).length;
+      if(!recordedMonths.has(prefix)) return '';
+      return '<details class="month" data-month="'+prefix+'"'+(archiveMonths.has(prefix)?' open':'')+'><summary>'+name+(count?'<span class="count">'+count+'</span>':'')+'</summary><div class="dates">'+
+        Array.from({length:31},(_,offset)=>{
+          const date=prefix+'-'+pad(offset+1), n=state.notes[date];
+          if(!archiveDateValid(date)||state.deletedDates.includes(date)) return '';
+          const row='<button type="button" class="date-link'+(n?'':' empty')+'" data-date="'+date+'" aria-label="'+esc(date+(n?.title?' '+n.title:''))+'"'+(date===state.active?' aria-current="date"':'')+'><time datetime="'+date+'">'+pad(offset+1)+'</time><span>'+esc(n?(n.title||'Untitled note'):'')+'</span></button>';
+          return n?'<div class="archive-row">'+row+'<button class="date-options" type="button" data-note-menu="'+date+
+            '" aria-label="Options for '+date+'" aria-haspopup="menu">⋯</button></div>':row;
+        }).join('')+'</div></details>';
+    }).join('')+'</div></details>';
+  }).join('');
+}
+function renderTabs(){
+  $('tabs').innerHTML=tabs.map(([key,label])=>'<button type="button" role="tab" id="tab-'+key+'" aria-controls="view" aria-selected="'+(key===tab)+'" tabindex="'+(key===tab?'0':'-1')+'" data-tab="'+key+'">'+label+'</button>').join('');
+  view.setAttribute('aria-labelledby','tab-'+tab);
+}
+function updateHeader(){
+  const date=$('recordDate');
+  date.textContent=state.active||'No note selected';date.dateTime=state.active;
+  $('copyPrevious').hidden=tab==='experiments';
+  $('copyPrevious').disabled=!state.active||!previousDates(state.active,'note').length;
+  $('tabs').hidden=!state.active;
+}
+function render(){
+  renderArchive();updateHeader();renderTabs();renderView();
+}
+function section(title,content,meta=''){
+  return '<section class="section"><div class="section-head"><h2>'+esc(title)+'</h2>'+meta+'</div>'+content+'</section>';
+}
+function fold(key,title,content,{className='section',heading='h2',defaultOpen=true,meta=''}={}){
+  const open=folds.get(key)??defaultOpen;
+  return '<details class="fold '+className+'" data-fold="'+esc(key)+'"'+(open?' open':'')+'><summary><'+heading+'>'+esc(title)+'</'+heading+'>'+meta+
+    '</summary><div class="fold-body">'+content+'</div></details>';
+}
+function todoProgress(n,automatic=n.batches.filter(batch=>batch.name.trim())){
+  return {automatic,total:automatic.length+n.tasks.length,
+    done:automatic.filter(batch=>batch.checked).length+n.tasks.filter(task=>task.done).length};
+}
+function todoCard(binding,done,content,tools='',label='Mark task complete'){
+  return '<div class="task-row todo-card'+(done?' done':'')+'"><input type="checkbox" aria-label="'+esc(label)+
+    '" data-bind="'+esc(binding)+'"'+(done?' checked':'')+'>'+content+(tools||'<span aria-hidden="true"></span>')+'</div>';
+}
+function manualTaskMarkup(task){
+  const path='tasks/'+task.id+'/text';
+  const content='<div class="manual-task"><button class="manual-task-display" type="button" data-action="edit-task" data-id="'+esc(task.id)+
+    '"><span class="task-name">'+esc(task.text||'Add task')+'</span></button>'+
+    '<input type="text" class="task-text" aria-label="Task" value="'+esc(task.text)+'" data-bind="'+esc(path)+'" hidden></div>';
+  return todoCard('tasks/'+task.id+'/done',task.done,content,remove('remove-task',task.id,'Delete task'));
+}
+function overviewMarkup(n){
+  const {automatic,done,total}=todoProgress(n);
+  const tasks='<div class="progress" aria-hidden="true"><span id="progressBar" style="width:'+(total?done/total*100:0)+'%"></span></div><div class="task-list">'+
+    automatic.map(batch=>{
+      const date=dateValid(batch.start)?'<time datetime="'+esc(batch.start)+'">'+esc(batch.start)+'</time>':'<span aria-label="No start date">—</span>';
+      const day=dateValid(batch.start)?dayValue(batch.start,n.date):'';
+      const content=docField('Day',day)+docField('Samples',batch.samples)+docField('Conditions',batch.conditions)+
+        docField('Progress',batch.history)+docField('Protocol / Reagent Lot / File',batch.protocol);
+      const details='<details class="overview-experiment" data-fold="todo/'+esc(batch.id)+'"'+(folds.get('todo/'+batch.id)?' open':'')+'><summary>'+
+        '<span class="experiment-date">'+date+'</span><span class="task-name">'+esc(batch.name)+'</span></summary>'+
+        '<div class="experiment-details">'+(content||'<p class="muted">No details yet.</p>')+'</div></details>';
+      return todoCard('batches/'+batch.id+'/checked',batch.checked,details,'','Mark '+batch.name+' complete');
+    }).join('')+n.tasks.map(manualTaskMarkup).join('')+
+    '</div><div class="actions" style="margin-top:10px">'+action('add-task','+ To-Do','','primary')+'</div>';
+  const photos=n.photos.length?'<div class="photos">'+n.photos.map(photo=>'<figure class="photo"><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||photo.name)+'"><figcaption><span>'+esc(photo.name)+'</span>'+remove('remove-photo',photo.id,'Delete photo')+'</figcaption>'+input('Caption',photo.caption,'photos/'+photo.id+'/caption')+'</figure>').join('')+'</div>':'';
+  const results='<div class="result-editor">'+area('Results & Interpretation',n.results,'results')+photos+
+    '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></div>';
+  return '<div class="stack">'+section('Note Details','<div class="fields">'+input('Record Title',n.title,'title',{full:true})+
+    area('Objective',n.objective,'objective',true)+'</div>')+
+    section('To-Do & Prep',tasks,'<span id="taskCount" class="muted">'+done+' / '+total+' complete</span>')+
+    section('Results & Interpretation',results)+section('Discussion',area('Discussion',n.discussion,'discussion'))+
+    section('Future Plan',area('Future Plan',n.future,'future'))+'</div>';
+}
+function experimentsMarkup(n){
+  const batches=n.batches.map((batch,index)=>{
+    const prefix='batches/'+batch.id+'/';
+    const progress=fold('progress/'+batch.id,'Samples, Conditions & Progress','<div class="fields">'+
+      input('Cell Line / Sample / Passage',batch.samples,prefix+'samples')+input('Media / Treatment / Control',batch.conditions,prefix+'conditions')+
+      area('Progress / Changes',batch.history,prefix+'history',true)+input('Protocol / Reagent Lot / File',batch.protocol,prefix+'protocol',{full:true})+
+      '</div>',{className:'inner-fold',heading:'h4',defaultOpen:false});
+    return '<article class="batch" style="--accent:'+palette[index%palette.length]+'"><div class="stack"><div class="batch-top">'+input('Experiment / Batch',batch.name,prefix+'name')+
+      input('Batch Start Date',batch.start,prefix+'start',{type:'date'})+'<div class="actions"><output class="muted" data-day="'+esc(batch.id)+'">'+dayValue(batch.start,n.date)+'</output>'+
+      remove('remove-batch',batch.id,'Delete experiment')+'</div></div>'+progress+'</div></article>';
+  }).join('');
+  return section('Ongoing Experiments','<div class="actions" style="margin-bottom:11px">'+action('add-batch','+ Experiment','','primary')+action('copy-experiments','Copy Experiments')+
+    '</div><div class="stack">'+(batches||'<p class="muted">Add an experiment to start the batch record and its checklist entry.</p>')+'</div>');
+}
+function summarizeWell(map,well){
+  if(!well) return '';
+  if(map.type==='qpcr') return [well.sample,well.target].filter(Boolean).join(' · ');
+  return [well.sample,well.features,antibodyText(well.antibodies)||well.legacy?.panel].filter(Boolean).join(' · ');
+}
+function colorFor(map,well){
+  const value=well.sample||well.target||well.features||antibodyText(well.antibodies)||well.legacy?.panel||'';
+  let hash=0;
+  for(const char of value) hash=(hash*31+char.codePointAt(0))>>>0;
+  return wellColors[hash%wellColors.length];
+}
+function markWells(card,map){
+  const selection=selected.get(map.id)||new Set();
+  for(const button of card.querySelectorAll('[data-well]')) button.setAttribute('aria-pressed',String(selection.has(button.dataset.well)));
+}
+function headerFields(map){
+  return map.type==='qpcr'?['Sample','Target']:['Sample','Sample Features','Antibody Panel'];
+}
+function cellFields(map,w){
+  if(map.type==='qpcr') return [w?.sample,w?.target];
+  return [w?.sample,w?.features,antibodyText(w?.antibodies)||w?.legacy?.panel];
+}
+function wellsTable(map,selection=null){
+  const keys=coords(map).filter(key=>selection?selection.has(key):map.wells[key]);
+  if(!keys.length) return '<p class="muted">No positions assigned.</p>';
+  return '<div class="table-overflow"><table><thead><tr><th scope="col">Position</th>'+headerFields(map).map(label=>'<th scope="col">'+label+'</th>').join('')+
+    '</tr></thead><tbody>'+keys.map(key=>'<tr'+(selection?' class="selected-row"':'')+'><th scope="row">'+key+'</th>'+
+      cellFields(map,map.wells[key]).map(value=>'<td style="white-space:pre-line">'+(value?esc(value):'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+}
+function antibodyRows(rows){
+  return (rows.length?rows:[{}]).map(row=>{
+    const field=(label,key)=>'<label class="field">'+label+'<input name="'+key+'" value="'+esc(row[key])+'"></label>';
+    return '<div class="ab-row">'+field('Gene','gene')+field('Host','host')+field('Wavelength','wavelength')+
+      remove('remove-well-row','','Remove antibody row')+'</div>';
+  }).join('');
+}
+function catalogNames(map,kind){
+  const text=map[kind==='samples'?'sampleList':'targetList']||'';
+  return [...new Set(text.split(',').map(name=>name.trim()).filter(Boolean))];
+}
+function catalogMarkup(map,kind,label){
+  const field=kind==='samples'?'sampleList':'targetList';
+  return '<label class="field">'+esc(label)+'<input type="text" data-catalog="'+field+'" value="'+esc(map[field])+
+    '" aria-describedby="catalog-'+esc(map.id)+'"></label>';
+}
+function plateCatalogs(map){
+  if(map.type!=='qpcr') return '';
+  return '<div class="plate-catalog"><div class="fields">'+catalogMarkup(map,'samples','Sample')+
+    catalogMarkup(map,'targets','Target')+'</div><p id="catalog-'+esc(map.id)+'" class="muted">Separate entries with commas.</p></div>';
+}
+function qpcrChoices(map,selection){
+  if(!selection.size) return '<p class="muted map-selection">Drag to select wells. Ctrl+Click a well to add or exclude it.</p>';
+  const keys=coords(map).filter(key=>selection.has(key));
+  const label='<p class="map-selection muted"><strong>'+keys.length+' selected</strong> · '+keys.join(', ')+'</p>'+
+    '<p class="muted">Ctrl+Click to toggle a well. Ctrl+Drag from a selected well to exclude a range.</p>';
+  const options=['Sample','Target'].map(label=>{
+    const field=label.toLowerCase(), kind=field+'s', names=catalogNames(map,kind);
+    const current=new Set(keys.map(key=>map.wells[key]?.[field]||''));
+    return '<div><strong>'+label+'</strong><div class="choices">'+
+      (names.length?names.map((name,index)=>'<button type="button" data-action="assign-qpcr" data-id="'+kind+'/'+index+'" aria-pressed="'+
+        (current.size===1&&current.has(name))+'">'+esc(name)+'</button>').join(''):'<p class="muted">Enter '+label.toLowerCase()+' names above.</p>')+
+      '</div>'+action('clear-qpcr','Clear',field,'remove','Clear '+label)+'</div>';
+  }).join('');
+  return label+'<div class="fields catalog-slots">'+options+'</div><div class="actions" style="margin-top:9px">'+
+    action('clear-selection','Deselect',map.id)+'</div>';
+}
+function mapEditor(map,selection){
+  if(map.type==='qpcr') return qpcrChoices(map,selection);
+  if(!selection.size) return '<p class="muted map-selection">Click a position or drag across a range. Shift-click extends from the last position.</p>';
+  const existing=selection.size===1?map.wells[[...selection][0]]:undefined;
+  const tag='<p class="map-selection muted"><strong>'+selection.size+' selected</strong> · '+esc(coords(map).filter(key=>selection.has(key)).join(', '))+'</p>';
+  const editor=tag+'<form class="stain-editor" data-stain><div class="fields"><label class="field">Sample<input name="sample" value="'+esc(existing?.sample)+'"></label>'+
+    '<label class="field">Sample Features<input name="features" value="'+esc(existing?.features)+'"></label></div>'+
+    '<div class="ab-head"><strong>Antibody Panel</strong>'+action('add-well-row','+ Antibody')+'</div><div class="antibody-list">'+antibodyRows(existing?.antibodies||[])+'</div>'+
+    (selection.size>1?'<p class="muted">Only filled fields are applied to all selected positions.</p>':'')+
+    '<div class="actions"><button class="primary">Save</button>'+action('clear-stain','Clear',map.id,'remove','Clear Assignment')+action('clear-selection','Deselect',map.id)+'</div></form>';
+  return fold('assign/'+map.id,'Position Assignment',editor,{className:'inner-fold',heading:'h4'});
+}
+function mapMarkup(map){
+  const {rows,columns}=shape(map), keys=coords(map), selection=selected.get(map.id)||new Set();
+  const sampleColors=plateSampleColors(map,keys);
+  let grid='<span></span>'+Array.from({length:columns},(_,i)=>'<span class="axis">'+(i+1)+'</span>').join('');
+  for(let row=0;row<rows;row++){
+    grid+='<span class="axis">'+String.fromCharCode(65+row)+'</span>';
+    for(const key of keys.slice(row*columns,(row+1)*columns)){
+      const well=map.wells[key], summary=summarizeWell(map,well), help=key+(summary?' · '+summary:'');
+      const color=sampleColors.get(well?.sample)||(map.type!=='qpcr'&&summary?colorFor(map,well):null);
+      grid+='<button type="button" class="well'+(color?' filled':'')+'" data-well="'+key+'" aria-pressed="'+selection.has(key)+'" aria-label="'+esc(help)+'" title="'+esc(help)+'"'+
+        (color?' style="--well-color:'+color+'"':'')+'><span>'+key+'</span>'+
+        (map.type==='qpcr'?(well?.sample?'<small>'+esc(well.sample)+'</small>':'')+(well?.target?'<small>'+esc(well.target)+'</small>':''):
+          (summary?'<small>'+esc(well.sample||well.features||well.antibodies?.[0]?.gene||well.legacy?.panel)+'</small>':''))+'</button>';
+    }
+  }
+  const slide=map.type==='slide'?'<label class="field">Columns<select data-bind="maps/'+esc(map.id)+'/columns">'+
+    [1,2,3,4].map(count=>'<option value="'+count+'"'+(count===columns?' selected':'')+'>'+count+'</option>').join('')+'</select></label>':'';
+  const table='<div class="assignment-table">'+wellsTable(map,selection.size?selection:null)+'</div>'+archivedSlide(map);
+  const assignments=map.type==='qpcr'?fold('assignments/'+map.id,'Position Assignments',table,{className:'inner-fold',heading:'h4'}):
+    '<h4>Position Assignments</h4>'+table;
+  const title='<div class="section-head"><h3 class="layout-title">'+esc(map.title||mapTypes[map.type])+'</h3></div>';
+  const content='<div class="map-top">'+input('Layout Name',map.title,'maps/'+map.id+'/title')+slide+remove('remove-map',map.id,'Delete layout')+'</div>'+
+    plateCatalogs(map)+'<div class="grid-overflow"><div class="plate'+(columns===12?' dense':'')+'" style="--columns:'+columns+'">'+grid+'</div></div>'+
+    '<div class="editor-panel" style="margin-top:9px">'+mapEditor(map,selection)+'</div><div style="margin-top:9px">'+assignments+'</div>';
+  return '<article class="map" data-map="'+esc(map.id)+'">'+title+content+'</article>';
+}
+function mapSection(n,isQPCR){
+  const maps=n.maps.filter(map=>(map.type==='qpcr')===isQPCR);
+  const content='<div class="actions" style="margin-bottom:11px">'+action('add-map','+ 96-well',isQPCR?'qpcr':'if96','primary')+
+    (isQPCR?'':action('add-map','+ Slide','slide'))+'</div><div class="stack">'+
+    (maps.map(mapMarkup).join('')||'<p class="muted">Add a layout to assign positions.</p>')+'</div>';
+  return section(isQPCR?'qRT-PCR Plate Design':'Staining Layout',content);
+}
+function previewPalette(index){
+  const hues=[2,28,50,128,205,236,278];
+  const saturation=[75,83,75,43,66,50,55];
+  const family=index%hues.length;
+  const cycle=Math.floor(index/hues.length);
+  const lightness=[88,83,93,86,91,85,92][cycle%7];
+  return 'hsl('+hues[family]+' '+saturation[family]+'% '+lightness+'%)';
+}
+function plateSampleColors(map,wells){
+  const names=[...new Set(wells.map(key=>map.wells[key]?.sample).filter(Boolean))];
+  return new Map(names.map((name,index)=>[name,previewPalette(index)]));
+}
+function platePreview(map,index,compact=false){
+  const wells=coords(map), colors=plateSampleColors(map,wells), names=[...colors.keys()];
+  const numbered='<span></span>'+Array.from({length:12},(_,i)=>'<span class="plate-axis">'+(i+1)+'</span>').join('');
+  const rows=Array.from({length:8},(_,row)=>'<span class="plate-axis">'+String.fromCharCode(65+row)+'</span>'+
+    wells.slice(row*12,row*12+12).map(key=>{
+      const {sample='',target=''}=map.wells[key]||{};
+      const tooltip=[key,sample,target].filter(Boolean).join(' · ');
+      return '<div class="preview-well" data-preview-well="'+key+'" title="'+esc(tooltip)+'" aria-label="'+esc(tooltip)+'"'+
+        (sample?' style="--sample-color:'+colors.get(sample)+'"':'')+'><span class="plate-target"'+(compact?' style="--target-chars:'+Math.max(1,Array.from(target).length)+'"':'')+'>'+esc(target)+'</span></div>';
+    }).join('')).join('');
+  const legend=names.length?'<ul>'+names.map(name=>'<li style="--sample-color:'+colors.get(name)+'">'+esc(name)+'</li>').join('')+'</ul>':
+    '<p class="muted">No samples assigned.</p>';
+  return '<article class="plate-card'+(compact?' plate-card-compact':'')+'"><h3>'+esc(map.title||'Plate '+(index+1))+'</h3><div class="plate-preview-layout">'+
+    '<div class="plate-preview-grid" aria-label="96-well plate">'+numbered+rows+'</div>'+
+    '<aside class="plate-legend"><h4>Samples</h4>'+legend+'</aside></div></article>';
+}
+function platePreviewSection(n){
+  const maps=n.maps.filter(map=>map.type==='qpcr');
+  const previews=maps.map((map,i)=>mapHasData(map)?platePreview(map,i):'').join('');
+  return section('96-Well Plates',previews?'<div class="stack">'+previews+'</div>':
+    '<p class="muted">Assign wells in qRT-PCR to preview a plate here.</p>');
+}
+function documentPlates(n){
+  const maps=n.maps.filter(map=>map.type==='qpcr');
+  const cards=maps.map((map,index)=>mapHasData(map)?platePreview(map,index,true):'').join('');
+  return cards?'<section class="doc-plates"><h2>qRT-PCR Plates</h2>'+cards+'</section>':'';
+}
+function documentMarkup(n){return '<article class="doc">'+documentContent(n)+'</article>';}
+function documentContent(n){
+  const exp=n.batches.filter(batchHasContent);
+  return '<time class="doc-date" datetime="'+n.date+'">'+n.date+'</time><h1>' +esc(n.title||'Research Note')+'</h1>'+
+    (n.objective?'<p class="doc-objective"><strong>Objective</strong> '+esc(n.objective)+'</p>':'')+
+    (exp.length?'<section class="doc-experiments"><h2>Ongoing Experiments</h2>'+exp.map(b=>'<div class="doc-block"><h3>'+esc(b.name||'Experiment')+'</h3>'+
+    docField('Batch Start Date',dateValid(b.start)?b.start+' · '+dayValue(b.start,n.date):b.start)+docField('Samples',b.samples)+docField('Conditions',b.conditions)+
+    docField('Progress',b.history)+docField('Protocol / Reagent Lot / File',b.protocol)+'</div>').join('')+'</section>':'')+
+    documentPlates(n)+(n.results||n.photos.length?'<section><h2>Results &amp; Interpretation</h2>'+(n.results?'<p>'+esc(n.results)+'</p>':'')+
+      documentPhotos(n.photos)+'</section>':'');
+}
+function documentPhotos(photos,editable=false){
+  if(!photos.length) return '';
+  return '<div class="doc-photos">'+photos.map(photo=>{
+    const caption=editable?input('Caption',photo.caption,'photos/'+photo.id+'/caption')+remove('remove-photo',photo.id,'Delete photo'):
+      esc(photo.caption||photo.name);
+    return '<figure><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||photo.name)+'"><figcaption>'+caption+'</figcaption></figure>';
+  }).join('')+'</div>';
+}
+function documentEditorMarkup(n){
+  const experiments=n.batches.map(batch=>{
+    const path='batches/'+batch.id+'/';
+    return '<div class="doc-block"><div class="fields">'+input('Experiment / Batch',batch.name,path+'name')+
+      input('Batch Start Date',batch.start,path+'start',{type:'date'})+input('Samples',batch.samples,path+'samples')+
+      input('Conditions',batch.conditions,path+'conditions')+area('Progress',batch.history,path+'history',true)+
+      input('Protocol / Reagent Lot / File',batch.protocol,path+'protocol',{full:true})+'</div>'+
+      '<div class="section-head" style="margin-top:8px"><output class="muted" data-day="'+esc(batch.id)+'">'+dayValue(batch.start,n.date)+'</output>'+
+      remove('remove-batch',batch.id,'Delete experiment')+'</div></div>';
+  }).join('');
+  return '<article class="doc doc-editor"><div class="editor-page"><time class="doc-date" datetime="'+n.date+'">'+n.date+'</time><div class="stack">'+
+    '<div class="doc-title-edit">'+input('Record Title',n.title,'title')+'</div>'+
+    '<div class="doc-objective-edit">'+area('Objective',n.objective,'objective')+'</div></div>'+
+    '<section class="doc-experiments"><h2>Ongoing Experiments</h2>'+experiments+action('add-batch','+ Experiment')+'</section></div>'+
+    '<div class="editor-page">'+documentPlates(n)+'<section><h2>Results &amp; Interpretation</h2>'+area('Results',n.results,'results')+documentPhotos(n.photos,true)+
+    '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></section></div></article>';
+}
+function docField(label,value){return value?'<p><strong>'+label+'</strong> '+esc(value)+'</p>':'';}
+function archivedSlide(map){
+  const entries=Object.entries(map.archivedWells||{});
+  return entries.length?'<h4>Archived Slide Positions</h4>'+entries.map(([key,w])=>docField(esc(key),[w.sample,w.group,w.panel,w.memo].filter(Boolean).join(' · '))).join(''):'';
+}
+function documentPreview(n){
+  return '<div class="doc-pager" hidden role="group" aria-label="Document spreads">'+
+    action('previous-page','‹','','','Previous spread')+'<output class="muted" aria-live="polite">1 / 1</output>'+
+    action('next-page','›','','','Next spread')+'</div>'+
+    '<article class="doc doc-sheet" aria-label="Document preview"><div class="doc-page-window"><div class="doc-columns">'+
+    documentContent(n)+'</div></div></article>';
+}
+function updateDocumentPages(delta=0){
+  const viewport=view.querySelector('.doc-page-window');
+  if(!viewport||!viewport.clientWidth) return;
+  const columns=viewport.firstElementChild;
+  const gap=parseFloat(getComputedStyle(columns).columnGap)||0;
+  const width=viewport.getBoundingClientRect().width;
+  const columnWidth=(width-gap)/2;
+  const step=width+gap;
+  const overflow=Math.max(0,columns.scrollWidth-width);
+  const additional=Math.max(0,Math.ceil((overflow-2)/(columnWidth+gap)));
+  const pages=Math.ceil((2+additional)/2);
+  viewport.style.setProperty('--spread-end',((pages-1)*step+width-1)+'px');
+  documentPage=Math.min(pages-1,Math.max(0,documentPage+delta));
+  viewport.scrollLeft=documentPage*step;
+  const pager=view.querySelector('.doc-pager');
+  pager.hidden=pages===1;
+  pager.querySelector('output').textContent=(documentPage+1)+' / '+pages;
+  pager.querySelector('[data-action="previous-page"]').disabled=documentPage===0;
+  pager.querySelector('[data-action="next-page"]').disabled=documentPage===pages-1;
+}
+function fitTargetSize(limit,maxSize,measured){
+  return measured>limit?maxSize*Math.max(0.1,limit)/measured:maxSize;
+}
+function fitDocumentPlateTargets(scope){
+  const labels=scope.querySelectorAll('.plate-card-compact .plate-target');
+  if(!labels.length) return;
+  const context=document.createElement('canvas').getContext('2d');
+  if(!context) return;
+  for(const label of labels){
+    if(!label.clientWidth||!label.textContent) continue;
+    const maxPx=8;
+    context.font=maxPx+'px '+getComputedStyle(label).fontFamily;
+    const size=fitTargetSize(label.clientWidth-2,maxPx,context.measureText(label.textContent).width);
+    label.style.setProperty('--target-fit',size+'px');
+  }
+}
+function watchDocumentPages(){
+  const container=view.querySelector('.doc-page-window')||view.querySelector('.doc-stage');
+  if(!container) return;
+  const refresh=()=>{fitDocumentPlateTargets(container);updateDocumentPages();};
+  refresh();
+  if(document.fonts) document.fonts.ready.then(()=>{if(container.isConnected) refresh();});
+  if(typeof ResizeObserver==='function'){
+    documentObserver=new ResizeObserver(refresh);
+    documentObserver.observe(container);
+  }
+  for(const image of container.querySelectorAll('img')){
+    if(!image.complete){
+      image.addEventListener('load',()=>updateDocumentPages(),{once:true});
+      image.addEventListener('error',()=>updateDocumentPages(),{once:true});
+    }
+  }
+}
+function renderView(){
+  documentObserver?.disconnect();
+  const n=activeNote();
+  if(!n){view.innerHTML='<p class="muted">Select a date to open a note.</p>';return;}
+  switch(tab){
+    case 'overview':view.innerHTML=overviewMarkup(n);break;
+    case 'experiments':view.innerHTML=experimentsMarkup(n);break;
+    case 'staining':view.innerHTML=mapSection(n,false);break;
+    case 'qpcr':view.innerHTML=mapSection(n,true);break;
+    case 'plates':view.innerHTML=platePreviewSection(n);break;
+    case 'document':
+      view.innerHTML='<div class="actions doc-toolbar">'+action('edit-document',editingDocument?'Done':'Edit')+
+        action('show-export','Export','','primary')+action('backup','Backup')+'</div><div class="doc-stage">'+
+        (editingDocument?documentEditorMarkup(n):documentPreview(n))+'</div>';
+      watchDocumentPages();
+      break;
+  }
+}
+function notice(message=''){$('notice').textContent=message;}
+function chooseTab(next,focus=false){
+  tab=next;updateHeader();renderTabs();renderView();notice();
+  if(focus) $('tab-'+next).focus();
+}
+$('tabs').addEventListener('click',event=>{
+  const button=event.target.closest('[data-tab]');
+  if(button) chooseTab(button.dataset.tab,true);
+});
+$('tabs').addEventListener('keydown',event=>{
+  let index=tabs.findIndex(([key])=>key===tab);
+  switch(event.key){
+    case 'ArrowLeft':index=(index+tabs.length-1)%tabs.length;break;
+    case 'ArrowRight':index=(index+1)%tabs.length;break;
+    case 'Home':index=0;break;
+    case 'End':index=tabs.length-1;break;
+    default:return;
+  }
+  event.preventDefault();chooseTab(tabs[index][0],true);
+});
+$('archive').addEventListener('toggle',event=>{
+  const {year,month}=event.target.dataset;
+  if(year) event.target.open?archiveYears.add(year):archiveYears.delete(year);
+  if(month) event.target.open?archiveMonths.add(month):archiveMonths.delete(month);
+},true);
+$('archive').addEventListener('click',event=>{
+  const button=event.target.closest('[data-date]');
+  if(button){closeArchiveMenu();notice();openDate(button.dataset.date);return;}
+  const options=event.target.closest('[data-note-menu]');
+  if(options) showArchiveMenu(options,0,0);
+});
+function closeArchiveMenu(returnFocus=false){
+  $('archiveMenu').hidden=true;
+  if(returnFocus) menuTrigger?.focus();
+  menuDate='';menuTrigger=null;
+}
+function showArchiveMenu(button,x,y){
+  const date=button.dataset.date||button.dataset.noteMenu;
+  if(!Object.hasOwn(state.notes,date)) return;
+  const menu=$('archiveMenu'), box=button.getBoundingClientRect();
+  menuDate=date;menuTrigger=button;menu.hidden=false;
+  menu.style.left=Math.max(4,Math.min(x||box.left,window.innerWidth-menu.offsetWidth-5))+'px';
+  menu.style.top=Math.max(4,Math.min(y||box.bottom,window.innerHeight-menu.offsetHeight-5))+'px';
+  $('deleteDate').focus({preventScroll:true});
+}
+$('archive').addEventListener('contextmenu',event=>{
+  const button=event.target.closest('[data-date]');
+  if(!button||!Object.hasOwn(state.notes,button.dataset.date)) return;
+  event.preventDefault();
+  showArchiveMenu(button,event.clientX,event.clientY);
+});
+$('archive').addEventListener('keydown',event=>{
+  const button=event.target.closest('[data-date]');
+  if(!button||!(event.key==='ContextMenu'||(event.key==='F10'&&event.shiftKey))||!Object.hasOwn(state.notes,button.dataset.date)) return;
+  event.preventDefault();showArchiveMenu(button,0,0);
+});
+document.addEventListener('pointerdown',event=>{
+  if(!$('archiveMenu').contains(event.target)) closeArchiveMenu();
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!$('archiveMenu').hidden){event.preventDefault();closeArchiveMenu(true);}
+});
+window.addEventListener('resize',()=>closeArchiveMenu());
+function deleteNote(date){
+  if(!Object.hasOwn(state.notes,date)) return;
+  delete state.notes[date];
+  state.deletedDates.push(date);
+  if(state.active===date){
+    const dates=Object.keys(state.notes).filter(archiveDateValid).sort().reverse(), next=dates.find(key=>key<date)||dates[0];
+    if(next){openDate(next);return;}
+    state.active='';tab='overview';editingDocument=false;selected.clear();anchors.clear();activeDrag=null;
+  }
+  save();render();
+}
+$('deleteDate').addEventListener('click',async ()=>{
+  const date=menuDate;
+  if(!date) return;
+  if(imagePending&&photoDate===date){closeArchiveMenu(true);notice('Wait for the photo upload to finish.');return;}
+  closeArchiveMenu(true);
+  if(!await requestApproval('Delete the note dated '+date+'?','Delete')) return;
+  deleteNote(date);notice('Deleted the note dated '+date+'.');
+  const current=$('archive').querySelector('[aria-current=date]');
+  (current||$('newNote')).focus({preventScroll:true});
+});
+$('newNote').addEventListener('click',()=>{
+  $('newDate').value=calendarToday;$('dateDialog').showModal();
+});
+$('dateForm').addEventListener('submit',event=>{
+  event.preventDefault();
+  $('dateDialog').close();notice();openDate($('newDate').value);
+});
+document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-close]');
+  if(button) $(button.dataset.close).close();
+});
+function requestApproval(message,label){
+  const dialog=$('confirmDialog');
+  if(dialog.open) return Promise.resolve(false);
+  dialog.returnValue='';
+  $('confirmTitle').textContent=label==='Delete'?'Delete Record':'Confirm';
+  $('confirmMessage').textContent=message;
+  $('confirmAction').textContent=label;
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='approve'),{once:true});
+    dialog.showModal();
+  });
+}
+function showCopyDialog(mode){
+  const dates=previousDates(state.active,mode), experiments=mode==='experiments';
+  if(!dates.length){
+    notice(experiments?'No earlier notes contain experiments to copy.':'No earlier notes are available.');
+    return;
+  }
+  copyMode=mode;
+  $('copyTitle').textContent=experiments?'Copy Experiments':'Copy Note';
+  $('sourceDate').innerHTML=dates.map(date=>'<option value="'+date+'">'+date+' · '+esc(state.notes[date].title||'Untitled note')+'</option>').join('');
+  $('sourceDate').value=dates[0];
+  $('copyHint').textContent=experiments?'Experiments will be added to '+state.active+'.':
+    noteHasContent(activeNote())?'Copying replaces the contents of '+state.active+'.':'The copy will use the current note date.';
+  $('copyDialog').showModal();
+}
+$('copyPrevious').addEventListener('click',()=>showCopyDialog('note'));
+function copyNote(source,target){
+  state.notes[target]={...JSON.parse(JSON.stringify(state.notes[source])),date:target};
+  openDate(target);
+}
+function copyExperiments(source,target){
+  const existing=state.notes[target].batches;
+  const copied=new Set(existing.map(batch=>batch.copiedFrom));
+  const additions=state.notes[source].batches.filter(batch=>batchHasContent(batch)&&!copied.has(source+'/'+batch.id))
+    .map(batch=>({...JSON.parse(JSON.stringify(batch)),id:newId(),checked:false,copiedFrom:source+'/'+batch.id}));
+  existing.push(...additions);
+  return additions.length;
+}
+$('copyForm').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const source=$('sourceDate').value,target=state.active;
+  if(!previousDates(target,copyMode).includes(source)) return;
+  if(copyMode==='experiments'){
+    const count=copyExperiments(source,target);
+    $('copyDialog').close();
+    if(count) save();
+    chooseTab('experiments');
+    view.querySelector('[data-action="copy-experiments"]')?.focus({preventScroll:true});
+    notice(count?'Copied '+count+' experiment'+(count===1?'':'s')+' from '+source+'.':'The experiments from this note were already copied.');
+    return;
+  }
+  if(imagePending){$('copyHint').textContent='Wait for the photo upload to finish.';return;}
+  if(noteHasContent(activeNote())&&!await requestApproval('Replace the contents of '+target+' with the note from '+source+'?','Replace')) return;
+  $('copyDialog').close();copyNote(source,target);notice('Copied the note from '+source+'.');
+});
+function updateProgress(){
+  const {done,total}=todoProgress(activeNote());
+  $('taskCount').textContent=done+' / '+total+' complete';
+  $('progressBar').style.width=(total?done/total*100:0)+'%';
+}
+view.addEventListener('toggle',event=>{
+  const key=event.target.dataset.fold;
+  if(key&&event.target.isConnected) folds.set(key,event.target.open);
+},true);
+view.addEventListener('input',event=>{
+  const element=event.target;
+  if(element.dataset.catalog){
+    const card=element.closest('.map'), map=mapById(card.dataset.map);
+    map[element.dataset.catalog]=element.value;
+    if(selected.get(map.id)?.size) showSelection(card,map);
+    save(historyTextGroup(element));return;
+  }
+  if(!element.dataset.bind||element.tagName==='SELECT') return;
+  const [kind,id,field]=element.dataset.bind.split('/');
+  const value=element.type==='checkbox'?element.checked:element.value;
+  if(!id) activeNote()[kind]=value;
+  else collectionItem(kind,id)[field]=value;
+  if(kind==='maps'&&field==='title') element.closest('.map').querySelector('.layout-title').textContent=value||mapTypes[mapById(id).type];
+  if(kind==='photos'&&field==='caption'){
+    const photo=collectionItem(kind,id);
+    element.closest('figure').querySelector('img').alt=value||photo.name;
+  }
+  if(kind==='title'){
+    const row=$('archive').querySelector('[aria-current=date]');
+    if(row){
+      row.querySelector('span').textContent=value||'Untitled note';
+      row.setAttribute('aria-label',state.active+(value?' '+value:''));
+    }
+  }
+  if(kind==='batches'&&field==='start') element.closest('.batch,.doc-block').querySelector('output').value=dayValue(value,state.active);
+  if(element.type==='checkbox'){
+    element.closest('.task-row').classList.toggle('done',value);
+    updateProgress();
+  }
+  if(['title','objective','results','discussion','future'].includes(kind)) updateHeader();
+  save(historyTextGroup(element));
+});
+view.addEventListener('change',async event=>{
+  const element=event.target, parts=element.dataset.bind?.split('/');
+  if(element.tagName!=='SELECT'||parts?.[2]!=='columns') return;
+  const map=mapById(parts[1]), columns=Number(element.value);
+  const lost=Object.keys(map.wells).filter(key=>Number(key.slice(1))>columns);
+  if(lost.length&&!await requestApproval('Delete the assignments in the columns being removed?','Delete')){
+    element.value=String(map.columns);return;
+  }
+  lost.forEach(key=>delete map.wells[key]);
+  map.columns=columns;selected.delete(map.id);anchors.delete(map.id);
+  save();replaceCard(element.closest('.map'),map);
+});
+function showSelection(card,map){
+  markWells(card,map);
+  const selection=selected.get(map.id)||new Set();
+  card.querySelector('.editor-panel').innerHTML=mapEditor(map,selection);
+  card.querySelector('.assignment-table').innerHTML=wellsTable(map,selection.size?selection:null);
+}
+function replaceCard(card,map){
+  const scroller=card.querySelector('.grid-overflow'), scroll=scroller.scrollLeft;
+  const template=document.createElement('template');
+  template.innerHTML=mapMarkup(map);
+  const updated=template.content.firstElementChild;
+  card.replaceWith(updated);
+  updated.querySelector('.grid-overflow').scrollLeft=scroll;
+  return updated;
+}
+function rectangle(map,from,to){
+  const all=coords(map), {columns}=shape(map), a=all.indexOf(from), b=all.indexOf(to);
+  if(a<0||b<0) return [];
+  const aRow=Math.floor(a/columns),bRow=Math.floor(b/columns),aCol=a%columns,bCol=b%columns;
+  return all.filter((_,index)=>{
+    const row=Math.floor(index/columns),col=index%columns;
+    return row>=Math.min(aRow,bRow)&&row<=Math.max(aRow,bRow)&&col>=Math.min(aCol,bCol)&&col<=Math.max(aCol,bCol);
+  });
+}
+function selectionFor(map,from,to,base=new Set(),toggle=false){
+  const result=new Set(base);
+  if(toggle&&result.has(from)) result.delete(from);
+  else for(const key of rectangle(map,from,to)) result.add(key);
+  return result;
+}
+view.addEventListener('pointerdown',event=>{
+  const well=event.target.closest('[data-well]');
+  if(!well||event.button!==0||!event.isPrimary) return;
+  const card=well.closest('.map'), map=mapById(card.dataset.map), grid=well.closest('.plate');
+  event.preventDefault();
+  const key=well.dataset.well, previous=selected.get(map.id)||new Set();
+  const additive=event.shiftKey||event.metaKey||event.ctrlKey;
+  const from=(event.shiftKey&&anchors.get(map.id))||key;
+  const exclude=map.type==='qpcr'&&!event.shiftKey&&(event.metaKey||event.ctrlKey)&&previous.has(key);
+  activeDrag={id:event.pointerId,card,map,grid,from,last:key,base:additive?previous:new Set(),previous,exclude};
+  selected.set(map.id,selectionFor(map,from,key,activeDrag.base,additive&&!event.shiftKey));
+  if(!event.shiftKey) anchors.set(map.id,key);
+  markWells(card,map);
+  grid.setPointerCapture(event.pointerId);
+});
+view.addEventListener('pointermove',event=>{
+  const drag=activeDrag;
+  if(!drag||event.pointerId!==drag.id) return;
+  const well=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-well]');
+  if(!well||well.closest('.map')!==drag.card||well.dataset.well===drag.last) return;
+  drag.last=well.dataset.well;
+  const selection=drag.exclude?new Set(drag.base):selectionFor(drag.map,drag.from,drag.last,drag.base);
+  if(drag.exclude) for(const key of rectangle(drag.map,drag.from,drag.last)) selection.delete(key);
+  selected.set(drag.map.id,selection);
+  markWells(drag.card,drag.map);
+});
+function finishDrag(event,cancelled){
+  const drag=activeDrag;
+  if(!drag||event.pointerId!==drag.id) return;
+  activeDrag=null;
+  if(cancelled) selected.set(drag.map.id,drag.previous);
+  showSelection(drag.card,drag.map);
+  if(!cancelled) drag.grid.querySelector('[data-well="'+drag.last+'"]')?.focus({preventScroll:true});
+}
+view.addEventListener('pointerup',event=>finishDrag(event,false));
+view.addEventListener('pointercancel',event=>finishDrag(event,true));
+view.addEventListener('lostpointercapture',event=>finishDrag(event,true));
+function selectWell(event,well){
+  const card=well.closest('.map'), map=mapById(card.dataset.map), key=well.dataset.well;
+  if(event.detail!==0) return;
+  const additive=event.shiftKey||event.metaKey||event.ctrlKey;
+  const from=(event.shiftKey&&anchors.get(map.id))||key;
+  const base=additive?(selected.get(map.id)||new Set()):new Set();
+  selected.set(map.id,selectionFor(map,from,key,base,additive&&!event.shiftKey));
+  if(!event.shiftKey) anchors.set(map.id,key);
+  showSelection(card,map);
+}
+function storeWell(map,key,well){
+  const hasValues=map.type==='qpcr'?[well.sample,well.target].some(Boolean):
+    [well.sample,well.features,antibodyText(well.antibodies)].some(Boolean);
+  if(hasValues||Object.values(well.legacy||{}).some(Boolean)) map.wells[key]=well;
+  else delete map.wells[key];
+}
+function updateQPCR(map,field,value){
+  for(const key of selected.get(map.id)||[]) storeWell(map,key,{...map.wells[key],[field]:value});
+}
+function updateStaining(map,values){
+  const keys=selected.get(map.id)||new Set();
+  const patch=keys.size===1?values:Object.fromEntries(Object.entries(values).filter(([key,value])=>key==='antibodies'?value.length>0:Boolean(value)));
+  if(!Object.keys(patch).length) return false;
+  for(const key of keys) storeWell(map,key,{...map.wells[key],...patch});
+  return true;
+}
+function rowsFromForm(form){
+  return [...form.querySelectorAll('.ab-row')].map(row=>Object.fromEntries(['gene','host','wavelength'].map(key=>[key,row.querySelector('[name='+key+']').value.trim()]))).filter(row=>Object.values(row).some(Boolean));
+}
+view.addEventListener('submit',event=>{
+  const form=event.target, card=form.closest('.map');
+  if(!card) return;
+  event.preventDefault();
+  const map=mapById(card.dataset.map), keys=selected.get(map.id);
+  if(!keys?.size) return;
+  if(!form.hasAttribute('data-stain')) return;
+  const data=new FormData(form);
+  if(!updateStaining(map,{sample:data.get('sample').trim(),features:data.get('features').trim(),antibodies:rowsFromForm(form)})){
+    notice('Enter at least one value to apply to the selected wells.');return;
+  }
+  save();replaceCard(card,map);notice('Saved '+keys.size+' position'+(keys.size===1?'.':'s.'));
+});
+function beginTaskEdit(editor){
+  editor.dataset.previous=editor.value;
+  editor.previousElementSibling.hidden=true;
+  editor.hidden=false;
+  editor.focus();
+}
+function finishTaskEdit(editor,returnFocus=false){
+  if(editor.hidden) return;
+  const title=editor.previousElementSibling;
+  title.querySelector('.task-name').textContent=editor.value||'Add task';
+  editor.hidden=true;
+  title.hidden=false;
+  if(returnFocus) title.focus();
+}
+view.addEventListener('focusout',event=>{
+  const editor=event.target;
+  if(editor.matches('.manual-task .task-text')) finishTaskEdit(editor);
+});
+view.addEventListener('keydown',event=>{
+  const editor=event.target;
+  if(event.isComposing||!editor.matches('.manual-task .task-text')) return;
+  if(event.key!=='Enter'&&event.key!=='Escape') return;
+  event.preventDefault();
+  if(event.key==='Escape'&&editor.value!==editor.dataset.previous){
+    editor.value=editor.dataset.previous;
+    editor.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  finishTaskEdit(editor,true);
+});
+function focusBinding(binding){
+  if(!binding) return;
+  const editor=[...view.querySelectorAll('[data-bind]')].find(element=>element.dataset.bind===binding);
+  if(editor?.matches('.manual-task .task-text')) beginTaskEdit(editor);
+  else editor?.focus();
+}
+view.addEventListener('click',async event=>{
+  const well=event.target.closest('[data-well]');
+  if(well){selectWell(event,well);return;}
+  const button=event.target.closest('[data-action]');
+  if(!button) return;
+  const {action:what,id}=button.dataset, n=activeNote();
+  const card=button.closest('.map'), map=card?mapById(card.dataset.map):null;
+  let focus;
+  notice();
+  switch(what){
+    case 'clear-selection':
+      selected.delete(id);anchors.delete(id);showSelection(card,map);return;
+    case 'assign-qpcr':{
+      const [kind,index]=id.split('/');
+      const value=catalogNames(map,kind)[Number(index)];
+      if(!value||!selected.get(map.id)?.size) return;
+      updateQPCR(map,kind==='samples'?'sample':'target',value);
+      save();
+      const updated=replaceCard(card,map);
+      [...updated.querySelectorAll('[data-action="assign-qpcr"]')].find(choice=>choice.dataset.id===id)?.focus({preventScroll:true});
+      notice('Assigned '+value+'.');return;
+    }
+    case 'clear-qpcr':
+      updateQPCR(map,id,'');save();replaceCard(card,map);return;
+    case 'clear-stain':
+      if(await requestApproval('Clear the selected staining assignments?','Clear')){
+        for(const key of selected.get(id)||[]) delete map.wells[key];
+        save();replaceCard(card,map);
+      }
+      return;
+    case 'add-well-row':{
+      const list=card.querySelector('.antibody-list');
+      list.insertAdjacentHTML('beforeend',antibodyRows([{}]));list.lastElementChild.querySelector('input').focus();return;
+    }
+    case 'remove-well-row':{
+      const row=button.closest('.ab-row'),list=row.parentElement;
+      if(list.children.length===1) for(const field of row.querySelectorAll('input')) field.value='';
+      else row.remove();
+      return;
+    }
+    case 'copy-experiments':showCopyDialog('experiments');return;
+    case 'add-batch':{
+      const batch=batchFor();n.batches.push(batch);focus='batches/'+batch.id+'/name';break;
+    }
+    case 'remove-batch':
+      if(!await requestApproval('Delete this experiment and its checklist entry?','Delete')) return;
+      n.batches=n.batches.filter(batch=>batch.id!==id);break;
+    case 'edit-task':beginTaskEdit(button.nextElementSibling);return;
+    case 'add-task':{
+      const task={id:newId(),text:'',done:false};n.tasks.push(task);focus='tasks/'+task.id+'/text';break;
+    }
+    case 'remove-task':n.tasks=n.tasks.filter(task=>task.id!==id);break;
+    case 'add-map':{
+      const layout=mapFor(id);
+      if(id==='qpcr'&&!n.maps.some(map=>map.type==='qpcr')){
+        layout.sampleList=n.samples.map(item=>item.name).join(', ');
+        layout.targetList=n.targets.map(item=>item.name).join(', ');
+      }
+      n.maps.push(layout);focus='maps/'+layout.id+'/title';break;
+    }
+    case 'remove-map':
+      if(mapHasData(map)&&!await requestApproval('Delete this layout and its assignments?','Delete')) return;
+      n.maps=n.maps.filter(layout=>layout.id!==id);selected.delete(id);anchors.delete(id);break;
+    case 'add-photos':
+      if(imagePending) return;
+      photoDate=n.date;$('photoFiles').click();return;
+    case 'remove-photo':
+      if(!await requestApproval('Remove this photo from the note?','Delete')) return;
+      n.photos=n.photos.filter(photo=>photo.id!==id);break;
+    case 'edit-document':
+      editingDocument=!editingDocument;renderView();
+      if(editingDocument) focusBinding('title');
+      else view.querySelector('[data-action="edit-document"]')?.focus();
+      return;
+    case 'previous-page':updateDocumentPages(-1);return;
+    case 'next-page':updateDocumentPages(1);return;
+    case 'show-export':showExport();return;
+    case 'backup':download('Research_Notebook_Backup_'+today+'.json',JSON.stringify(state,null,2),'application/json');return;
+    default:return;
+  }
+  save();renderView();focusBinding(focus);
+});
+function readPhoto(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>{
+      if(imageData(reader.result)) resolve({id:newId(),name:file.name,caption:'',data:reader.result});
+      else reject(Error('Unsupported photo format.'));
+    };
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+$('photoFiles').addEventListener('change',async event=>{
+  const files=[...event.target.files],target=state.notes[photoDate];
+  event.target.value='';
+  if(!files.length||!target) return;
+  imagePending=true;updateHistoryControls();notice('Adding photos…');
+  try{
+    const photos=await Promise.allSettled(files.map(readPhoto)), accepted=photos.filter(item=>item.status==='fulfilled').map(item=>item.value);
+    target.photos.push(...accepted);
+    if(accepted.length) save();
+    if(activeNote()===target&&(tab==='overview'||tab==='document')) renderView();
+    notice(accepted.length===files.length?accepted.length+' photo(s) added.':accepted.length+' added. '+(files.length-accepted.length)+' could not be read.');
+  }finally{imagePending=false;updateHistoryControls();}
+});
+function download(name,content,type){
+  const url=URL.createObjectURL(content instanceof Blob?content:new Blob([content],{type}));
+  const link=document.createElement('a');
+  link.href=url;link.download=name;document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+function exportableDates(){
+  return Object.keys(state.notes).filter(date=>archiveDateValid(date)&&noteHasContent(state.notes[date])).sort();
+}
+function showExport(){
+  const dates=exportableDates(), current=dates.includes(state.active)?state.active:dates.at(-1);
+  if(!dates.length){notice('Add a note before exporting.');return;}
+  $('exportDates').innerHTML=dates.map(date=>'<label class="choice"><input type="checkbox" name="exportDate" value="'+date+'"'+(date===current?' checked':'')+'>'+date+' · '+esc(state.notes[date].title||'Untitled note')+'</label>').join('');
+  $('exportFrom').value=current;$('exportTo').value=current;
+  $('exportForm').elements.mode.value='dates';
+  changeExportMode();$('exportDialog').showModal();
+}
+function changeExportMode(){
+  const range=$('exportForm').elements.mode.value==='range';
+  $('exportRange').hidden=!range;$('exportDates').hidden=range;$('exportHint').textContent='';
+}
+$('exportForm').addEventListener('change',event=>{
+  if(event.target.name==='mode') changeExportMode();
+});
+function selectExportDates(dates,mode,from,to,chosen){
+  if(mode==='range'){
+    if(!dateValid(from)||!dateValid(to)||from>to) throw Error('Choose a valid start and end date.');
+    return dates.filter(date=>date>=from&&date<=to);
+  }
+  return dates.filter(date=>chosen.includes(date));
+}
+const PDF_PAPER={width:841.89,height:595.28,margin:34,gap:28,scale:2.5};
+function pdfLines(context,value,width){
+  const lines=[];
+  for(const paragraph of String(value??'').split(/\r?\n/)){
+    let line='';
+    for(const word of paragraph.match(/\S+\s*|\s+/g)||[]){
+      if(line&&context.measureText((line+word).trimEnd()).width>width){lines.push(line.trimEnd());line='';}
+      if(context.measureText(word.trimEnd()).width<=width){line+=word;continue;}
+      for(const char of word){
+        if(line&&context.measureText(line+char).width>width){lines.push(line.trimEnd());line='';}
+        line+=char;
+      }
+    }
+    lines.push(line.trimEnd());
+  }
+  return lines;
+}
+function pdfPhoto(photo){
+  return new Promise(resolve=>{
+    const image=new Image();
+    image.onload=()=>resolve(image);
+    image.onerror=()=>resolve(null);
+    image.src=photo.data;
+  });
+}
+async function drawNotebookSheets(notes){
+  const {width,height,margin,gap,scale}=PDF_PAPER;
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+  const context=canvas.getContext('2d',{alpha:false});
+  if(!context) throw Error('This browser cannot create PDF pages.');
+  context.scale(scale,scale);
+  const columns=(width-2*margin-gap)/2, limit=height-margin;
+  const pages=[];
+  let column,x,y;
+  const font=(size,bold=false)=>{context.font=(bold?'bold ':'')+size+'px "Notebook Sans","Noto Sans KR","Noto Sans CJK KR","Apple SD Gothic Neo",sans-serif';};
+  function fresh(){
+    column=0;x=margin;y=margin;
+    context.fillStyle='#ffffff';context.fillRect(0,0,width,height);
+    context.fillStyle='#e2e2e2';context.fillRect(width/2,margin,0.5,height-2*margin);
+    context.textBaseline='top';
+  }
+  function finish(){
+    const data=canvas.toDataURL('image/jpeg',0.91);
+    if(!data.startsWith('data:image/jpeg;base64,')) throw Error('PDF page encoding failed.');
+    const bytes=Uint8Array.from(atob(data.slice(data.indexOf(',')+1)),character=>character.charCodeAt(0));
+    pages.push(bytes);
+  }
+  function fit(blockHeight){
+    if(y+blockHeight<=limit||y===margin) return;
+    if(column===0){column=1;x=margin+columns+gap;y=margin;}
+    else{finish();fresh();}
+  }
+  function text(value,size=9,bold=false,spacing=3){
+    font(size,bold);
+    const step=size*1.4;
+    for(const line of pdfLines(context,value,columns)){
+      fit(step);
+      context.fillStyle='#202020';
+      context.fillText(line,x,y);
+      y+=step;
+    }
+    y+=spacing;
+  }
+  function field(label,value,size){
+    if(value) text(label+'  '+value,size);
+  }
+  function heading(value){
+    fit(26); y+=5;text(value,9,true,5);
+  }
+  function drawPlate(map,index){
+    const keys=coords(map),colors=plateSampleColors(map,keys);
+    const plateWidth=Math.min(columns,299),axis=10,cell=(plateWidth-axis)/12;
+    const wellWidth=cell-1, wellHeight=16.5, rowHeight=wellHeight+1;
+    fit(rowHeight*8+29);
+    text(map.title||'Plate '+(index+1),8,true,3);
+    const anchor=x, header=y;
+    font(5.5);context.fillStyle='#202020';
+    for(let col=0;col<12;col++) context.fillText(String(col+1),anchor+axis+col*cell+2,header);
+    y+=10;
+    for(let row=0;row<8;row++){
+      font(5.5);context.fillStyle='#202020';
+      context.fillText(String.fromCharCode(65+row),anchor,y+2);
+      for(let col=0;col<12;col++){
+        const index=row*12+col, left=anchor+axis+col*cell;
+        const {sample,target}=map.wells[keys[index]]||{};
+        context.fillStyle=colors.get(sample)||'#f5f5f5';
+        context.fillRect(left,y,wellWidth,wellHeight);
+        if(target){
+          const max=6;
+          font(max);
+          const size=fitTargetSize(wellWidth-3,max,context.measureText(target).width);
+          font(size);context.fillStyle='#202020';
+          const textWidth=context.measureText(target).width;
+          context.fillText(target,left+(wellWidth-textWidth)/2,y+(wellHeight-size)/2);
+        }
+      }
+      y+=rowHeight;
+    }
+    y+=3;
+    for(const [sample,color] of colors){
+      font(6);
+      const lines=pdfLines(context,sample,plateWidth-13);
+      for(const [index,line] of lines.entries()){
+        fit(8);
+        if(!index){context.fillStyle=color;context.fillRect(x,y+1,6,5);}
+        context.fillStyle='#202020';context.fillText(line,x+9,y);
+        y+=8;
+      }
+    }
+    y+=3;
+  }
+  for(const note of notes){
+    fresh();
+    text(note.date,8);
+    text(note.title||'Research Note',16,true,6);
+    field('Objective',note.objective,12);
+    const experiments=note.batches.filter(batchHasContent);
+    if(experiments.length){
+      heading('Ongoing Experiments');
+      for(const batch of experiments){
+        fit(20);text(batch.name||'Experiment',8,true);
+        field('Batch Start Date',dateValid(batch.start)?batch.start+' · '+dayValue(batch.start,note.date):batch.start,7.5);
+        field('Samples',batch.samples,7.5);
+        field('Conditions',batch.conditions,7.5);
+        field('Progress',batch.history,7.5);
+        field('Protocol / Reagent Lot / File',batch.protocol,7.5);
+      }
+    }
+    const plates=note.maps.filter(map=>map.type==='qpcr'&&mapHasData(map));
+    if(plates.length){heading('qRT-PCR Plates');plates.forEach(drawPlate);}
+    if(note.results||note.photos.length){
+      heading('Results & Interpretation');
+      if(note.results) text(note.results);
+      for(const photo of note.photos){
+        const image=await pdfPhoto(photo);
+        const caption=photo.caption||photo.name;
+        if(!image){text(caption+' (image unavailable)',8);continue;}
+        const ratio=Math.min(columns/image.naturalWidth,195/image.naturalHeight);
+        const drawHeight=image.naturalHeight*ratio;
+        fit(drawHeight+12);
+        context.drawImage(image,x,y,image.naturalWidth*ratio,drawHeight);
+        y+=drawHeight+3;
+        text(caption,8);
+      }
+    }
+    finish();
+  }
+  return {pages,pixelWidth:canvas.width,pixelHeight:canvas.height};
+}
+function buildNotebookPDF({pages,pixelWidth,pixelHeight}){
+  const {width,height}=PDF_PAPER;
+  const encoder=new TextEncoder(), parts=[], offsets=[0];
+  let length=0;
+  function append(value){
+    const bytes=typeof value==='string'?encoder.encode(value):value;
+    parts.push(bytes);length+=bytes.byteLength;
+  }
+  function object(number,content){
+    offsets[number]=length;append(number+' 0 obj\n');
+    for(const part of content) append(part);
+    append('\nendobj\n');
+  }
+  append('%PDF-1.4\n');
+  object(1,['<< /Type /Catalog /Pages 2 0 R >>']);
+  object(2,['<< /Type /Pages /Count '+pages.length+' /Kids ['+pages.map((_,index)=>(3+3*index)+' 0 R').join(' ')+'] >>']);
+  for(const [index,image] of pages.entries()){
+    const page=3+3*index, imageRef=page+1, contents=page+2;
+    object(page,['<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+width+' '+height+'] /Resources << /XObject << /Image '+imageRef+' 0 R >> >> /Contents '+contents+' 0 R >>']);
+    object(imageRef,['<< /Type /XObject /Subtype /Image /Width '+pixelWidth+' /Height '+pixelHeight+
+      ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+image.byteLength+' >>\nstream\n',image,'\nendstream']);
+    const paint='q\n'+width+' 0 0 '+height+' 0 0 cm\n/Image Do\nQ\n';
+    object(contents,['<< /Length '+paint.length+' >>\nstream\n'+paint+'endstream']);
+  }
+  const start=length;
+  append('xref\n0 '+offsets.length+'\n0000000000 65535 f \n');
+  for(const offset of offsets.slice(1)) append(String(offset).padStart(10,'0')+' 00000 n \n');
+  append('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+start+'\n%%EOF\n');
+  return new Blob(parts,{type:'application/pdf'});
+}
+$('exportForm').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const button=$('exportPDF');
+  if(button.disabled) return;
+  const data=new FormData(event.target);
+  let dates;
+  try{dates=selectExportDates(exportableDates(),data.get('mode'),$('exportFrom').value,$('exportTo').value,data.getAll('exportDate'));}
+  catch(error){$('exportHint').textContent=error.message;return;}
+  if(!dates.length){$('exportHint').textContent='Select at least one date with a note.';return;}
+  button.disabled=true;
+  $('exportHint').textContent='Preparing PDF…';
+  try{
+    if(document.fonts){
+      await Promise.allSettled([document.fonts.load('400 14px "Notebook Sans"','연구 qPCR α'),document.fonts.load('700 14px "Notebook Sans"','연구 qPCR α')]);
+      await document.fonts.ready;
+    }
+    const notes=dates.map(date=>state.notes[date]);
+    const file=buildNotebookPDF(await drawNotebookSheets(notes));
+    const name='Research_Notes_'+dates[0]+(dates.length>1?'_to_'+dates.at(-1):'')+'.pdf';
+    download(name,file,'application/pdf');
+    $('exportDialog').close();
+    notice('PDF ready: '+name);
+  }catch(error){$('exportHint').textContent='PDF export failed: '+error.message;}
+  finally{button.disabled=false;}
+});
+function preparePrint(){
+  $('printRoot').innerHTML=(printSelection||[state.active]).filter(date=>state.notes[date]).map(date=>documentMarkup(state.notes[date])).join('');
+}
+window.addEventListener('beforeprint',()=>{if(!printSelection) preparePrint();});
+window.addEventListener('afterprint',()=>{printSelection=null;});
+initialize();
