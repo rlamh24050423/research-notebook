@@ -11,11 +11,12 @@
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<header class="mast"><div class="mast-inner"><div class="brand"><h1>Research Notebook</h1></div><div class="header-tools"><div class="sync-top"><span id="saveStatus" class="save" role="status">Connecting…</span></div>
+<header class="mast"><div class="mast-inner"><div class="brand"><h1>Research Notebook</h1></div><div class="header-tools"><div class="sync-top"><span id="saveStatus" class="save" role="status">Loading Research Notebook…</span></div>
 <div class="theme-switch" role="group" aria-label="Color theme">
 <button type="button" id="themeLight" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>Light</button>
 <button type="button" id="themeDark" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 14.2A8.8 8.8 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2Z"/></svg>Dark</button>
 </div></div></div></header>
+<section id="loadingScreen" class="section sync-pair" role="status" aria-live="polite"><h2>Loading Research Notebook…</h2><p class="muted">Connecting to OneDrive.</p></section>
 <section id="pairScreen" class="section sync-pair" hidden>
   <h2>Connect to OneDrive</h2><p>Sign in with your personal Microsoft account. Your private notebook is stored in your OneDrive app folder.</p>
   <div class="actions"><button type="button" id="pairSubmit" class="primary" disabled>Sign in with Microsoft</button></div>
@@ -38,5 +39,5 @@
 <dialog id="exportDialog"><form id="exportForm"><h2>Export</h2><div class="export-options"><label class="choice"><input name="mode" type="radio" value="dates" checked> Select dates</label><label class="choice"><input name="mode" type="radio" value="range"> Date range</label></div><div id="exportDates" class="export-dates"></div><div id="exportRange" class="fields" hidden><label class="field">From<input id="exportFrom" type="date"></label><label class="field">To<input id="exportTo" type="date"></label></div><p id="exportHint" class="notice" role="status"></p><div class="actions footer"><button type="button" data-close="exportDialog">Cancel</button><button type="submit" id="exportPDF" class="primary">Download PDF</button></div></form></dialog>
 
 
-<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js"></script><script src="./graph-store.js?v=20261230-3"></script><script src="./notebook.js"></script><script src="./theme.js"></script></body>
+<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js"></script><script src="./graph-store.js?v=20261230-3"></script><script src="./notebook.js?v=20261230-4"></script><script src="./theme.js"></script></body>
 </html>

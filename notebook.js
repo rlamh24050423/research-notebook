@@ -358,13 +358,15 @@ async function openSharedNotebook(){
     resetHistory();
     render();
   }
+  $('loadingScreen').hidden=true;
   $('pairScreen').hidden=true;
   $('shell').hidden=false;
   status('Connected to OneDrive');
 }
 async function initialize(){
-  $('pairScreen').hidden=false;
-  status('Sign in to OneDrive');
+  $('loadingScreen').hidden=false;
+  $('pairScreen').hidden=true;
+  status('Loading Research Notebook…');
   try{
     if(!window.RNAuth) throw Error('Build the website first (see START_HERE).');
     const account=await window.RNAuth.initialize();
@@ -372,8 +374,17 @@ async function initialize(){
     if(account){
       cloudStore=new GraphStore(()=>window.RNAuth.token());
       await openSharedNotebook();
+      return;
     }
-  }catch(error){$('pairStatus').textContent=error.message;}
+    $('loadingScreen').hidden=true;
+    $('pairScreen').hidden=false;
+    status('Sign in to OneDrive');
+  }catch(error){
+    $('loadingScreen').hidden=true;
+    $('pairScreen').hidden=false;
+    $('pairStatus').textContent=error.message;
+    status('OneDrive connection unavailable',true);
+  }
 }
 $('pairSubmit').addEventListener('click',async ()=>{
   const button=$('pairSubmit');
