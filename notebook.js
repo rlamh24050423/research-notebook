@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const view = $('view');
 const ARCHIVE_START = '2026-12-01';
-const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','qPCR Calculator'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
+const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','cDNA Synthesis'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
 const CELL_PLATE_KEY='Cell Plate';
 const cellPlateTypes={
   well6:{label:'6-well',rows:2,columns:3},

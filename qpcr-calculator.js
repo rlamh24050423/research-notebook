@@ -179,7 +179,7 @@ function sampleRows(){
 }
 function render(){
   if(!container||!container.isConnected||document.getElementById('tab-calculator')?.getAttribute('aria-selected')!=='true')return;
-  container.innerHTML='<section class="section qpcalc"><h2>qPCR Calculator</h2><div class="qpcalc-inputs"><div class="actions"><label class="qpcalc-file">NanoDrop Photo<input type="file" accept="image/*" data-qfield="photo" '+(state.busy?'disabled':'')+'></label><button type="button" data-qaction="paste-photo"'+(state.busy?' disabled':'')+'>Paste Image</button></div>'+
+  container.innerHTML='<section class="section qpcalc"><h2>cDNA Synthesis</h2><div class="qpcalc-inputs"><div class="actions"><label class="qpcalc-file">NanoDrop Photo<input type="file" accept="image/*" data-qfield="photo" '+(state.busy?'disabled':'')+'></label><button type="button" data-qaction="paste-photo"'+(state.busy?' disabled':'')+'>Paste Image</button></div>'+
   '<label class="field qpcalc-photo-target">Photo RNA target (ng, optional)<input data-qfield="photoTarget" inputmode="decimal" placeholder="1000 / 2000 / custom" value="'+esc(state.photoTarget)+'"></label>'+'<div class="qpcalc-pastebox" contenteditable="true" role="textbox" aria-label="Paste copied image" data-qpaste>Ctrl or Command + V · paste copied image</div>'+
   (state.photo?'<img class="qpcalc-photo" src="'+esc(state.photo)+'" alt="NanoDrop photo">':'')+
   '<p class="notice" data-qmessage role="status">'+esc(state.message)+'</p>'+
