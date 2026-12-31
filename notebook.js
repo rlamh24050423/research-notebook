@@ -17,15 +17,19 @@ const mapTypes = {if96:'96-well Staining Plate',slide:'Glass Slide',qpcr:'96-wel
 const palette = ['#a97977','#ba9654','#77967a','#8b7da1','#658a9b'];
 const wellColors = ['#e6eee3','#f0e4f1','#faedd3','#dfeef3','#f7e5df','#e4e7f8'];
 const months = Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2024,i,1))));
-const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const seoulToday = (now=new Date()) => {
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(part=>[part.type,part.value]));
+  return parts.year+'-'+parts.month+'-'+parts.day;
+};
+const today=seoulToday();
 const newId = () => globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const record = object => object!==null&&typeof object==='object'&&!Array.isArray(object);
 const textFields = (data,keys) => Object.fromEntries(keys.map(key=>[key,String(data[key]??'')]));
 const dateValid = date => typeof date==='string'&&/^\d{4}-\d\d-\d\d$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;
 const archiveDateValid = date => dateValid(date)&&date>=ARCHIVE_START;
-const calendarToday = today<ARCHIVE_START?ARCHIVE_START:today;
-const firstNoteDate = calendarToday.startsWith(ARCHIVE_START.slice(0,7))?calendarToday:ARCHIVE_START;
+const getCalendarToday = (now=new Date()) => {const date=seoulToday(now);return date<ARCHIVE_START?ARCHIVE_START:date;};
+const firstNoteDate=getCalendarToday();
 const noteFor = date => ({date,title:'',objective:'',results:'',discussion:'',future:'',batches:[],tasks:[],maps:[],panels:[],photos:[],samples:[],targets:[]});
 const batchFor = () => ({id:newId(),name:'',start:'',samples:'',conditions:'',history:'',protocol:'',checked:false});
 const mapFor = type => ({id:newId(),type,title:'',columns:4,wells:{},...(type==='qpcr'?{sampleList:'',targetList:''}:{})});
@@ -292,11 +296,19 @@ async function request(path,body){
   if(!cloudStore) throw Error('Sign in to Microsoft first.');
   return cloudStore.request(path,body);
 }
-function applySnapshot(shared){
+function prepareStartupNote(shared,now=new Date()){
+  const snapshot=normalize(shared), date=getCalendarToday(now);
+  const created=!Object.hasOwn(snapshot.notes,date);
+  if(created) snapshot.notes[date]=noteFor(date);
+  snapshot.deletedDates=snapshot.deletedDates.filter(deleted=>deleted!==date);
+  snapshot.active=date;
+  return {snapshot,created};
+}
+function applySnapshot(shared,preferredDate=state.active){
   const currentDate=state.active;
   state=normalize(shared);
   cellSelected.clear();
-  if(Object.hasOwn(state.notes,currentDate)) state.active=currentDate;
+  if(Object.hasOwn(state.notes,preferredDate)) state.active=preferredDate;
   if(state.active!==currentDate){
     selected.clear();anchors.clear();activeDrag=null;documentPage=0;
     editingDocument=false;tab='overview';
@@ -393,16 +405,14 @@ async function openSharedNotebook(){
   const reply=await request('/api/notes');
   syncedState=reply.state?normalize(reply.state):emptySnapshot();
   serverRevision=reply.revision;
-  if(reply.state) applySnapshot(syncedState);
-  else{
-    revealArchive(state.active);
-    resetHistory();
-    render();
-  }
+  const {snapshot,created}=prepareStartupNote(syncedState);
+  tab='overview';editingDocument=false;documentPage=0;
+  applySnapshot(snapshot,snapshot.active);
   $('loadingScreen').hidden=true;
   $('pairScreen').hidden=true;
   $('shell').hidden=false;
   status('Connected to OneDrive');
+  if(created) save(false);
 }
 async function initialize(){
   $('loadingScreen').hidden=false;
@@ -1269,7 +1279,7 @@ $('deleteDate').addEventListener('click',async ()=>{
   (current||$('newNote')).focus({preventScroll:true});
 });
 $('newNote').addEventListener('click',()=>{
-  $('newDate').value=calendarToday;$('dateDialog').showModal();
+  $('newDate').value=getCalendarToday();$('dateDialog').showModal();
 });
 $('dateForm').addEventListener('submit',event=>{
   event.preventDefault();
