@@ -2,7 +2,17 @@
 const $ = id => document.getElementById(id);
 const view = $('view');
 const ARCHIVE_START = '2026-12-01';
-const tabs = [['overview','Overview'],['experiments','Experiments'],['staining','Staining Layout'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
+const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
+const CELL_PLATE_KEY='Cell Plate';
+const cellPlateTypes={
+  well6:{label:'6-well',rows:2,columns:3},
+  well12:{label:'12-well',rows:3,columns:4},
+  well24:{label:'24-well',rows:4,columns:6},
+  well48:{label:'48-well',rows:6,columns:8},
+  well96:{label:'96-well',rows:8,columns:12},
+  dish:{label:'Cell culture dish',rows:1,columns:1},
+  slide8:{label:'8-well slide',rows:2,columns:4}
+};
 const mapTypes = {if96:'96-well Staining Plate',slide:'Glass Slide',qpcr:'96-well qRT-PCR Plate',if8:'Archived 8-well Plate'};
 const palette = ['#a97977','#ba9654','#77967a','#8b7da1','#658a9b'];
 const wellColors = ['#e6eee3','#f0e4f1','#faedd3','#dfeef3','#f7e5df','#e4e7f8'];
@@ -24,9 +34,10 @@ const collectionItem = (kind,id) => activeNote()[kind].find(item=>item.id===id);
 const mapById = id => collectionItem('maps',id);
 const pad = value => String(value).padStart(2,'0');
 const imageData = data => typeof data==='string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\r\n]+$/i.test(data);
-let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNoteDate)},deletedDates:[]};
+let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNoteDate)},deletedDates:[],cellPlates:[],cellPlatesUpdatedAt:''};
 let tab='overview', editingDocument=false, documentPage=0, documentObserver;
 let photoDate='', printSelection=null, imagePending=false, clipboardReading=false;
+let cellSelected=new Map();
 let selected=new Map(), anchors=new Map(), folds=new Map(), archiveYears=new Set(), archiveMonths=new Set(), activeDrag=null;
 let menuDate='', menuTrigger=null, copyMode='note';
 function records(items){
@@ -52,6 +63,27 @@ function mapHasData(map){return Object.keys(map.wells).length>0||Object.keys(map
 function dayValue(start,date){
   if(!dateValid(start)||!dateValid(date)) return '—';
   return 'Day '+Math.round((Date.parse(date)-Date.parse(start))/86400000);
+}
+function cellCoords(type){
+  const {rows,columns}=cellPlateTypes[type];
+  return Array.from({length:rows*columns},(_,i)=>String.fromCharCode(65+Math.floor(i/columns))+(i%columns+1));
+}
+function normalizeCellPlates(value){
+  if(value===undefined) return [];
+  return records(value).map(plate=>{
+    if(!Object.hasOwn(cellPlateTypes,plate.type)||!record(plate.wells)) throw Error('Invalid Cell Plate layout.');
+    const wells={};
+    for(const key of cellCoords(plate.type)){
+      if(!Object.hasOwn(plate.wells,key)) continue;
+      const raw=plate.wells[key];
+      if(!record(raw)) throw Error('Invalid Cell Plate well.');
+      const well=textFields(raw,['date','cellLine','passage','kind','medium','other','status']);
+      if(!['T','SC'].includes(well.kind)) well.kind='';
+      if(!['used','poor'].includes(well.status)) well.status='';
+      if(Object.values(well).some(Boolean)) wells[key]=well;
+    }
+    return {id:plate.id,type:plate.type,title:String(plate.title??''),wells};
+  });
 }
 function normalize(input){
   if(!record(input)||![1,2].includes(input.version)||!record(input.notes)) throw Error('Choose a Research Notebook backup file.');
@@ -117,7 +149,7 @@ function normalize(input){
   const available=Object.keys(notes).filter(archiveDateValid).sort();
   const active=available.includes(input.active)?input.active:available.at(-1)||'';
   const deletedDates=Array.isArray(input.deletedDates)?[...new Set(input.deletedDates.filter(date=>archiveDateValid(date)&&!Object.hasOwn(notes,date)))]:[];
-  return {version:2,active,notes,deletedDates};
+  return {version:2,active,notes,deletedDates,cellPlates:normalizeCellPlates(input.cellPlates),cellPlatesUpdatedAt:typeof input.cellPlatesUpdatedAt==='string'&&Number.isFinite(Date.parse(input.cellPlatesUpdatedAt))?new Date(input.cellPlatesUpdatedAt).toISOString():''};
 }
 function status(message,error=false){
   const label=$('saveStatus');
@@ -128,10 +160,11 @@ function status(message,error=false){
 }
 let cloudStore=null, serverRevision=0, syncedState=null, syncBusy=false, saveTimer=0, conflictDates=[];
 let syncDirty=false, manualSavePending=false, lastSavedAt=null;
-const sharedSnapshot = value => ({version:2,active:value.active,notes:value.notes,deletedDates:value.deletedDates});
+const sharedSnapshot = value => ({version:2,active:value.active,notes:value.notes,deletedDates:value.deletedDates,cellPlates:value.cellPlates||[],cellPlatesUpdatedAt:value.cellPlatesUpdatedAt||''});
 const clone = value => JSON.parse(JSON.stringify(value));
-const emptySnapshot = () => ({version:2,active:'',notes:{},deletedDates:[]});
+const emptySnapshot = () => ({version:2,active:'',notes:{},deletedDates:[],cellPlates:[],cellPlatesUpdatedAt:''});
 function dateEntry(snapshot,date){
+  if(date===CELL_PLATE_KEY) return {note:snapshot.cellPlates||[],deleted:false};
   return {note:snapshot.notes[date]||null,deleted:snapshot.deletedDates.includes(date)};
 }
 function same(left,right){
@@ -153,6 +186,7 @@ function resetHistory(){
   undoHistory=[];redoHistory=[];updateHistoryControls();
 }
 function setDateEntry(target,date,entry){
+  if(date===CELL_PLATE_KEY){target.cellPlates=copyHistory(entry.note||[]);return;}
   if(entry.note) target.notes[date]=copyHistory(entry.note);
   else delete target.notes[date];
   target.deletedDates=target.deletedDates.filter(value=>value!==date);
@@ -166,7 +200,7 @@ function historyTextGroup(element){
 }
 function recordHistory(group=''){
   const current=sharedSnapshot(state);
-  const dates=new Set([historyBase,current].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates]));
+  const dates=new Set([CELL_PLATE_KEY,...[historyBase,current].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates])]);
   const changes=[];
   for(const date of dates){
     const before=dateEntry(historyBase,date),after=dateEntry(current,date);
@@ -206,11 +240,12 @@ function applyHistory(redo=false){
     mapId=focused?.closest?.('.map')?.dataset.map||'',caret=focused?.selectionStart;
   from.pop();
   for(const item of entry.changes) setDateEntry(state,item.date,redo?item.after:item.before);
-  const target=redo?entry.afterActive:entry.beforeActive;
+  if(entry.changes.some(item=>item.date===CELL_PLATE_KEY)) state.cellPlatesUpdatedAt=new Date().toISOString();
+  const target=entry.changes.every(item=>item.date===CELL_PLATE_KEY)?previousDate:(redo?entry.afterActive:entry.beforeActive);
   if(target&&Object.hasOwn(state.notes,target)) state.active=target;
   else if(!Object.hasOwn(state.notes,state.active)) state.active=Object.keys(state.notes).filter(archiveDateValid).sort().at(-1)||'';
   if(state.active!==previousDate){tab='overview';editingDocument=false;documentPage=0;}
-  selected.clear();anchors.clear();activeDrag=null;
+  selected.clear();anchors.clear();cellSelected.clear();activeDrag=null;
   if(state.active) revealArchive(state.active);
   // Prevent an undo/redo operation or subsequent typing from merging into an earlier group.
   entry.group='';if(to.length) to.at(-1).group='';
@@ -235,7 +270,7 @@ function applyHistory(redo=false){
 }
 
 function mergeSnapshots(base,local,remote){
-  const dates=new Set([base,local,remote].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates]));
+  const dates=new Set([CELL_PLATE_KEY,...[base,local,remote].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates])]);
   const merged=emptySnapshot(), conflicts=[];
   merged.active=local.active;
   for(const date of dates){
@@ -243,7 +278,12 @@ function mergeSnapshots(base,local,remote){
     let result=mine;
     if(same(before,mine)) result=theirs;
     else if(!same(before,theirs)&&!same(mine,theirs)) conflicts.push(date);
-    if(result.note) merged.notes[date]=result.note;
+    if(date===CELL_PLATE_KEY){
+      merged.cellPlates=result.note||[];
+      if(same(mine,theirs)) merged.cellPlatesUpdatedAt=[local.cellPlatesUpdatedAt||'',remote.cellPlatesUpdatedAt||''].sort().at(-1);
+      else merged.cellPlatesUpdatedAt=(result===theirs?remote:local).cellPlatesUpdatedAt||'';
+    }
+    else if(result.note) merged.notes[date]=result.note;
     else if(result.deleted) merged.deletedDates.push(date);
   }
   return {merged,conflicts};
@@ -255,6 +295,7 @@ async function request(path,body){
 function applySnapshot(shared){
   const currentDate=state.active;
   state=normalize(shared);
+  cellSelected.clear();
   if(Object.hasOwn(state.notes,currentDate)) state.active=currentDate;
   if(state.active!==currentDate){
     selected.clear();anchors.clear();activeDrag=null;documentPage=0;
@@ -274,7 +315,7 @@ function save(group=''){
   saveTimer=setTimeout(syncCycle,1500);
 }
 function requestManualSave(){
-  if(conflictDates.length){status('Same date edited on both devices',true);return;}
+  if(conflictDates.length){status('Same record edited on both devices',true);return;}
   if(!syncedState){status('Connect to OneDrive before saving',true);return;}
   manualSavePending=true;
   clearTimeout(saveTimer);
@@ -287,7 +328,7 @@ function showConflict(dates){
   updateHistoryControls();
   $('conflictBanner').hidden=false;
   $('conflictDates').textContent=dates.join(', ');
-  status('Same date edited on both devices',true);
+  status('Same record edited on both devices',true);
 }
 function fieldIsActive(){
   return Boolean(document.activeElement?.matches('input, textarea, select, [contenteditable]'));
@@ -315,7 +356,7 @@ async function syncCycle(){
         const {merged,conflicts}=mergeSnapshots(syncedState,sharedSnapshot(state),remote);
         if(conflicts.length){showConflict(conflicts);return;}
         const focused=fieldIsActive();
-        if(focused&&!same(dateEntry(state,state.active),dateEntry(merged,state.active))) return;
+        if(focused&&(!same(dateEntry(state,state.active),dateEntry(merged,state.active))||(tab==='cellplate'&&!same(state.cellPlates,merged.cellPlates)))) return;
         syncedState=remote;serverRevision=reply.revision;
         if(focused){state=normalize(merged);resetHistory();}
         else applySnapshot(merged);
@@ -451,7 +492,10 @@ $('backupFile').addEventListener('change',async event=>{
       state.deletedDates=state.deletedDates.filter(deleted=>deleted!==date);
       added++;
     }
-    if(added){
+    const restorePlates=imported.cellPlates.length&&!state.cellPlates.length;
+    let restored=false;
+    if(restorePlates&&await requestApproval('Restore Cell Plate layouts from this backup?','Restore')&&!state.cellPlates.length){state.cellPlates=imported.cellPlates;state.cellPlatesUpdatedAt=new Date().toISOString();restored=true;}
+    if(added||restored){
       state.active=Object.hasOwn(imported.notes,imported.active)&&archiveDateValid(imported.active)?imported.active:
         Object.keys(state.notes).filter(archiveDateValid).sort().at(-1)||'';
       tab='overview'; editingDocument=false; documentPage=0;
@@ -459,7 +503,7 @@ $('backupFile').addEventListener('change',async event=>{
       if(state.active) revealArchive(state.active);
       render();save();
     }
-    notice('Imported '+added+' note(s).'+(skipped?' Kept '+skipped+' existing date(s).':''));
+    notice('Imported '+added+' note(s).'+(skipped?' Kept '+skipped+' existing date(s).':'' )+(restored?' Cell Plate restored.':''));
   }catch(error){notice('Import failed: '+error.message);}
 });
 $('conflictBackup').addEventListener('click',()=>download('Research_Notebook_Unsynced_'+today+'.json',JSON.stringify(state,null,2),'application/json'));
@@ -470,11 +514,8 @@ $('useMacCopy').addEventListener('click',async ()=>{
     const remote=reply.state?normalize(reply.state):emptySnapshot();
     const {merged,conflicts}=mergeSnapshots(syncedState,sharedSnapshot(state),remote);
     for(const date of conflicts){
-      const incoming=dateEntry(remote,date);
-      if(incoming.note) merged.notes[date]=incoming.note;
-      else delete merged.notes[date];
-      merged.deletedDates=merged.deletedDates.filter(deleted=>deleted!==date);
-      if(incoming.deleted) merged.deletedDates.push(date);
+      setDateEntry(merged,date,dateEntry(remote,date));
+      if(date===CELL_PLATE_KEY) merged.cellPlatesUpdatedAt=remote.cellPlatesUpdatedAt||'';
     }
     syncedState=remote;serverRevision=reply.revision;
     conflictDates=[];$('conflictBanner').hidden=true;
@@ -496,7 +537,7 @@ function openDate(date){
   state.notes[date]??=noteFor(date);
   state.deletedDates=state.deletedDates.filter(deleted=>deleted!==date);
   state.active=date;
-  selected.clear();anchors.clear();activeDrag=null;
+  selected.clear();anchors.clear();cellSelected.clear();activeDrag=null;
   tab='overview';editingDocument=false;documentPage=0;
   revealArchive(date);
   save();render();
@@ -724,6 +765,119 @@ function mapMarkup(map){
     '<div class="editor-panel" style="margin-top:9px">'+mapEditor(map,selection)+'</div><div style="margin-top:9px">'+assignments+'</div>';
   return '<article class="map" data-map="'+esc(map.id)+'">'+title+content+'</article>';
 }
+function cellPlateById(id){return state.cellPlates.find(plate=>plate.id===id);}
+function cellSelection(plate){return cellSelected.get(plate.id)||new Set();}
+function cellUpdatedText(){
+  if(!state.cellPlatesUpdatedAt) return 'Last updated: —';
+  const value=new Date(state.cellPlatesUpdatedAt);
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Seoul'}).formatToParts(value).map(p=>[p.type,p.value]));
+  return 'Last updated: '+parts.year+'-'+parts.month+'-'+parts.day+', '+parts.hour+':'+parts.minute;
+}
+function saveCellPlate(group=''){
+  if(same(historyBase.cellPlates,state.cellPlates)) return;
+  state.cellPlatesUpdatedAt=new Date().toISOString();
+  const updated=view.querySelector('[data-cell-updated]');
+  if(updated) updated.textContent=cellUpdatedText();
+  save(group);
+}
+function cellPassage(value){
+  const raw=String(value||'').trim();
+  return raw?'P'+raw.replace(/^P\s*(?=\d)/i,''):'';
+}
+function cellShortDate(value){
+  return dateValid(value)?value.slice(2).replace(/-/g,''):String(value||'');
+}
+function cellInfo(well){
+  return [String(well.date||'').trim(),String(well.cellLine||'').trim(),cellPassage(well.passage),String(well.kind||'').trim(),String(well.medium||'').trim(),String(well.other||'').trim()];
+}
+function cellColor(well){
+  const key=JSON.stringify(cellInfo(well));
+  let hash=2166136261;
+  for(const char of key) hash=Math.imul(hash^char.codePointAt(0),16777619)>>>0;
+  // Non-red/pink hues: gold, lime, green, teal, blue, violet. Use pale saturation/lightness variants.
+  const hues=[45,60,78,98,118,138,158,178,198,218,238,258,278];
+  return 'hsl('+hues[hash%hues.length]+' '+(52+Math.floor(hash/hues.length)%4*8)+'% '+(82+Math.floor(hash/(hues.length*4))%4*3)+'%)';
+}
+function cellWellMarkup(plate,key){
+  const well=plate.wells[key]||{}, filled=cellInfo(well).some(Boolean);
+  const used=well.status==='used', poor=well.status==='poor';
+  const passage=cellPassage(well.passage);
+  const cellLabel=String(well.cellLine||'')+passage;
+  const details=[well.date,cellLabel,well.kind,well.medium,well.other,used?'Used':poor?'Poor':''].filter(Boolean);
+  const cls='cell-well'+(filled?' cell-filled':'')+(used?' cell-used':poor?' cell-poor':'');
+  const contents=used?'<span class="cell-used-dash">-</span>':
+    (!filled?'<span class="cell-position">'+key+'</span>':'')+
+    (well.date?'<span class="cell-date">'+esc(cellShortDate(well.date))+'</span>':'')+
+    (cellLabel?'<strong class="cell-line">'+esc(cellLabel)+'</strong>':'')+
+    (well.kind?'<span class="cell-kind">['+esc(well.kind)+']</span>':'')+
+    (well.medium?'<span class="cell-medium">'+esc(well.medium)+'</span>':'')+
+    (well.other?'<span class="cell-other">'+esc(well.other)+'</span>':'');
+  return '<button type="button" class="'+cls+'"'+(filled?' style="--cell-color:'+cellColor(well)+'"':'')+' data-action="cell-select" data-id="'+esc(plate.id)+'/'+key+'" aria-pressed="'+cellSelection(plate).has(key)+'" aria-label="'+esc([key,...details].join(' · '))+'" title="'+esc([key,...details].join(' · '))+'">'+contents+'</button>';
+}
+function markCellStatus(plate,keys,status){
+  if(!['','used','poor'].includes(status)) return;
+  for(const key of keys){
+    if(!cellCoords(plate.type).includes(key)) continue;
+    const well={date:'',cellLine:'',passage:'',kind:'',medium:'',other:'',...plate.wells[key],status};
+    if(Object.values(well).some(Boolean)) plate.wells[key]=well;else delete plate.wells[key];
+  }
+}
+function cellEditor(plate){
+  const keys=[...cellSelection(plate)];
+  if(!keys.length) return '<p class="muted map-selection">Tap or click wells to select them; tap again to deselect.</p>';
+  const multi=keys.length>1, common=field=>{
+    const values=keys.map(k=>plate.wells[k]?.[field]||'');
+    return values.every(v=>v===values[0])?values[0]:'';
+  };
+  const field=(label,name,type='text',mandatory=false)=>{
+    const required=mandatory&&keys.some(k=>!String(plate.wells[k]?.[name]||'').trim());
+    return '<label class="field">'+label+(mandatory?' *':'')+'<input name="'+name+'" type="'+type+'" value="'+esc(common(name))+'"'+(required?' required':'')+'></label>';
+  };
+  const kind=common('kind');
+  return '<form class="well-edit cell-edit" data-cell-edit="'+esc(plate.id)+'"><p class="map-selection"><strong>'+keys.length+' selected:</strong> '+esc(keys.join(', '))+'</p>'+
+    '<div class="fields">'+field('Date','date','date',true)+field('Cell Line','cellLine','text',true)+field('Passaging Number','passage')+
+    '<label class="field">Type<select name="kind">'+
+    (multi?'<option value="__keep" selected>Keep existing</option>':'')+
+    '<option value=""'+(!multi&&!kind?' selected':'')+'>None</option>'+['T','SC'].map(v=>'<option value="'+v+'"'+(!multi&&kind===v?' selected':'')+'>'+v+'</option>').join('')+
+    '</select></label>'+field('Medium','medium')+field('Other','other')+'</div>'+
+    '<p class="notice" data-cell-error role="status"></p>'+
+    (multi?'<p class="muted">Blank fields keep existing values. Select None to remove T / SC.</p>':'')+
+    '<div class="actions"><button type="submit" class="primary">Apply</button>'+action('cell-mark-used','Used',plate.id,'cell-used-action')+action('cell-mark-poor','Poor',plate.id,'cell-poor-action')+action('cell-mark-active','Active',plate.id)+action('cell-deselect','Deselect',plate.id)+action('cell-clear','Clear Wells',plate.id)+'</div></form>';
+}
+function cellPlateCard(plate,index){
+  const {rows,columns,label}=cellPlateTypes[plate.type],keys=cellCoords(plate.type);
+  const grid='<div class="cell-grid'+(plate.type==='dish'?' cell-dish':'')+'" style="--cell-cols:'+columns+'">'+
+    '<span></span>'+Array.from({length:columns},(_,i)=>'<span class="plate-axis">'+(i+1)+'</span>').join('')+
+    Array.from({length:rows},(_,i)=>'<span class="plate-axis">'+String.fromCharCode(65+i)+'</span>'+keys.slice(i*columns,(i+1)*columns).map(k=>cellWellMarkup(plate,k)).join('')).join('')+'</div>';
+  return '<article class="map cell-plate-card" data-cell-plate="'+esc(plate.id)+'"><div class="section-head"><h3>'+esc(label)+' · '+(index+1)+'</h3>'+remove('cell-remove',plate.id,'Delete Cell Plate')+'</div>'+
+    '<label class="field">Plate Name<input type="text" data-cell-title="'+esc(plate.id)+'" value="'+esc(plate.title)+'" placeholder="'+esc(label)+'"></label>'+
+    '<div class="grid-overflow cell-grid-overflow">'+grid+'</div><div class="cell-editor-slot">'+cellEditor(plate)+'</div></article>';
+}
+function cellPlateMarkup(){
+  const buttons=Object.entries(cellPlateTypes).map(([key,type])=>action('cell-add','+ '+esc(type.label),key)).join('');
+  return section('Cell Plate','<p class="muted">Shared across all dates · latest layout saved to OneDrive.</p><div class="actions cell-add-buttons">'+buttons+'</div><div class="stack">'+state.cellPlates.map(cellPlateCard).join('')+'</div>','<span class="muted" data-cell-updated>'+esc(cellUpdatedText())+'</span>');
+}
+function refreshCellSelection(plate){
+  const card=[...view.querySelectorAll('[data-cell-plate]')].find(el=>el.dataset.cellPlate===plate.id);
+  if(!card) return;
+  for(const button of card.querySelectorAll('[data-action="cell-select"]')) button.setAttribute('aria-pressed',String(cellSelection(plate).has(button.dataset.id.split('/')[1])));
+  card.querySelector('.cell-editor-slot').innerHTML=cellEditor(plate);
+}
+function applyCellFields(plate,keys,values){
+  const multi=keys.length>1, updates=[];
+  for(const key of keys){
+    if(!cellCoords(plate.type).includes(key)) continue;
+    const well={date:'',cellLine:'',passage:'',kind:'',medium:'',other:'',status:'',...plate.wells[key]};
+    for(const field of ['date','cellLine','passage','medium','other']){
+      const value=String(values[field]??'').trim();
+      if(!multi||value) well[field]=value;
+    }
+    if(['','T','SC'].includes(values.kind)) well.kind=values.kind;
+    if(!dateValid(well.date)||!well.cellLine.trim()) throw Error('Date and Cell Line are required for every selected well.');
+    updates.push([key,well]);
+  }
+  for(const [key,well] of updates) plate.wells[key]=well;
+}
 function mapSection(n,isQPCR){
   const maps=n.maps.filter(map=>(map.type==='qpcr')===isQPCR);
   const content='<div class="actions" style="margin-bottom:11px">'+action('add-map','+ 96-well',isQPCR?'qpcr':'if96','primary')+
@@ -821,35 +975,135 @@ function archivedSlide(map){
   return entries.length?'<h4>Archived Slide Positions</h4>'+entries.map(([key,w])=>docField(esc(key),[w.sample,w.group,w.panel,w.memo].filter(Boolean).join(' · '))).join(''):'';
 }
 function documentPreview(n){
-  return '<div class="doc-pager" hidden role="group" aria-label="Document pages">'+
+  return '<div class="doc-pager" role="group" aria-label="Document pages">'+
     action('previous-page','‹','','','Previous page')+'<output class="muted" aria-live="polite">1 / 1</output>'+
     action('next-page','›','','','Next page')+'</div>'+
-    '<article class="doc doc-sheet" aria-label="Document preview"><div class="doc-page-window"><div class="doc-columns">'+
-    documentContent(n)+'</div></div></article>';
+    '<div class="doc-paper-fit"><div class="doc-paper-frame"><article class="doc doc-sheet" aria-label="Document preview"><div class="doc-page-window"><div class="doc-page-content"></div></div>'+
+    '<template class="doc-source">'+documentContent(n)+'</template></article></div></div>';
+}
+// The document is always laid out at full A4 dimensions, then visually scaled as a whole.
+function fitPaperPreview(fit,frame,sheet){
+  const available=fit.clientWidth, width=sheet.offsetWidth, height=sheet.offsetHeight;
+  if(!available||!width||!height) return;
+  const scale=Math.min(1,available/width);
+  frame.style.width=width*scale+'px';
+  frame.style.height=height*scale+'px';
+  sheet.style.transform='scale('+scale+')';
+}
+function documentTextSlice(node,start,end){
+  const clone=node.cloneNode(false);
+  const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+  let offset=0, first=null,last=null,from=0,to=0;
+  for(let text=walker.nextNode();text;text=walker.nextNode()){
+    const length=text.length;
+    if(!first&&start<offset+length){first=text;from=Math.max(0,start-offset);}
+    if(end>offset&&end<=offset+length){last=text;to=end-offset;break;}
+    offset+=length;
+  }
+  if(first&&last){
+    const range=document.createRange();
+    range.setStart(first,from);range.setEnd(last,to);
+    clone.append(range.cloneContents());
+  }
+  return clone;
+}
+function paginateDocument(viewport,source){
+  if(!viewport.clientWidth||!viewport.clientHeight) return;
+  viewport.style.overflowY='hidden';
+  const height=viewport.clientHeight, pages=[];
+  let page, wrappers;
+  function startPage(){
+    page=document.createElement('div');page.className='doc-page-content';
+    wrappers=new Map();pages.push(page);viewport.replaceChildren(page);
+    viewport.scrollTop=0;
+  }
+  function parentFor(ancestors){
+    let parent=page;
+    for(const original of ancestors){
+      if(!wrappers.has(original)){
+        const copy=original.cloneNode(false);
+        parent.append(copy);wrappers.set(original,copy);
+      }
+      parent=wrappers.get(original);
+    }
+    return parent;
+  }
+  function prune(parent){
+    while(parent!==page&&!parent.childNodes.length){
+      const dead=parent;parent=parent.parentNode;dead.remove();
+      for(const [key,value] of wrappers) if(value===dead) wrappers.delete(key);
+    }
+  }
+  function fits(){return page.offsetHeight<=height;}
+  function tryAdd(node,ancestors){
+    const parent=parentFor(ancestors);parent.append(node);
+    if(fits()) return true;
+    node.remove();prune(parent);return false;
+  }
+  function addText(node,ancestors){
+    const value=node.textContent;
+    let pos=0;
+    while(pos<value.length){
+      let low=pos+1,high=value.length,best=pos;
+      while(low<=high){
+        const mid=Math.floor((low+high)/2), candidate=documentTextSlice(node,pos,mid);
+        const parent=parentFor(ancestors);parent.append(candidate);
+        const okay=fits();candidate.remove();prune(parent);
+        if(okay){best=mid;low=mid+1;}else high=mid-1;
+      }
+      if(best===pos){
+        if(page.childNodes.length){startPage();continue;}
+        // A renderable page always fits at least one normal line. Retain exceptional content with scrolling.
+        parentFor(ancestors).append(documentTextSlice(node,pos,value.length));break;
+      }
+      if(best<value.length){
+        const space=value.slice(pos,best).search(/\s+[^\s]*$/);
+        if(space>=Math.max(1,best-pos-24)) best=pos+space+1;
+        // Never split a UTF-16 surrogate pair.
+        if(best>pos+1&&/[\uD800-\uDBFF]/.test(value[best-1])) best--;
+      }
+      parentFor(ancestors).append(documentTextSlice(node,pos,best));pos=best;
+      if(pos<value.length) startPage();
+    }
+  }
+  function add(node,ancestors=[]){
+    if(tryAdd(node.cloneNode(true),ancestors)) return;
+    // These containers can be split between child blocks but photo rows and individual plates stay together.
+    if(node.matches('section,.doc-block,.doc-photos')&&node.children.length){
+      for(const child of node.children) add(child,[...ancestors,node]);
+      return;
+    }
+    if(node.matches('p,h1,h2,h3')&&node.textContent.length>1){
+      addText(node,ancestors);return;
+    }
+    if(page.childNodes.length) startPage();
+    if(!tryAdd(node.cloneNode(true),ancestors)){
+      // Very tall photo/caption or plate: retain the full content, allowing vertical scrolling on that page.
+      parentFor(ancestors).append(node.cloneNode(true));
+    }
+  }
+  startPage();
+  for(const node of source.content.children) add(node);
+  viewport.rnPages=pages;
+  updateDocumentPages();
 }
 function updateDocumentPages(delta=0){
   const viewport=view.querySelector('.doc-page-window');
-  if(!viewport||!viewport.clientWidth) return;
-  const columns=viewport.firstElementChild;
-  const gap=parseFloat(getComputedStyle(columns).columnGap)||0;
-  const width=viewport.getBoundingClientRect().width;
-  // One full-width column per portrait page. Overflow columns become subsequent pages.
-  const step=width+gap;
-  const origin=columns.getBoundingClientRect().left;
-  let right=columns.scrollWidth;
-  for(const element of columns.querySelectorAll('h1,h2,h3,p,figure,figcaption,img,.plate-card')){
-    for(const rect of element.getClientRects()) right=Math.max(right,rect.right-origin);
+  if(!viewport) return;
+  const pages=viewport.rnPages||[];
+  const count=Math.max(1,pages.length);
+  documentPage=Math.min(count-1,Math.max(0,documentPage+delta));
+  if(pages[documentPage]&&viewport.firstElementChild!==pages[documentPage]){
+    viewport.replaceChildren(pages[documentPage]);viewport.scrollTop=0;
   }
-  const overflow=Math.max(0,right-width);
-  const pages=1+Math.max(0,Math.ceil((overflow-2)/step));
-  viewport.style.setProperty('--spread-end',((pages-1)*step+width-1)+'px');
-  documentPage=Math.min(pages-1,Math.max(0,documentPage+delta));
-  viewport.scrollLeft=documentPage*step;
+  // Normal pages are fixed-size; only exceptional oversized blocks need internal scrolling.
+  viewport.style.overflowY=pages[documentPage]?.offsetHeight>viewport.clientHeight?'auto':'hidden';
   const pager=view.querySelector('.doc-pager');
-  pager.hidden=pages===1;
-  pager.querySelector('output').textContent=(documentPage+1)+' / '+pages;
+  if(!pager) return;
+  pager.querySelector('output').textContent=(documentPage+1)+' / '+count;
   pager.querySelector('[data-action="previous-page"]').disabled=documentPage===0;
-  pager.querySelector('[data-action="next-page"]').disabled=documentPage===pages-1;
+  pager.querySelector('[data-action="next-page"]').disabled=documentPage===count-1;
+  fitDocumentPlateTargets(viewport);
 }
 function fitTargetSize(limit,maxSize,measured){
   return measured>limit?maxSize*Math.max(0.1,limit)/measured:maxSize;
@@ -868,24 +1122,48 @@ function fitDocumentPlateTargets(scope){
   }
 }
 function watchDocumentPages(){
-  const container=view.querySelector('.doc-page-window')||view.querySelector('.doc-stage');
-  if(!container) return;
-  const refresh=()=>{fitDocumentPlateTargets(container);updateDocumentPages();};
-  refresh();
-  if(document.fonts) document.fonts.ready.then(()=>{if(container.isConnected) refresh();});
+  const container=view.querySelector('.doc-page-window');
+  if(!container){
+    const stage=view.querySelector('.doc-stage');
+    if(stage) fitDocumentPlateTargets(stage);
+    return;
+  }
+  const source=view.querySelector('.doc-source');
+  const fit=view.querySelector('.doc-paper-fit'), paperFrame=view.querySelector('.doc-paper-frame'), sheet=view.querySelector('.doc-sheet');
+  const scalePaper=()=>{if(container.isConnected) fitPaperPreview(fit,paperFrame,sheet);};
+  let frame=0;
+  const refresh=()=>{
+    if(!container.isConnected) return;
+    if(frame) cancelAnimationFrame(frame);
+    frame=requestAnimationFrame(()=>{
+      frame=0;
+      if(!container.isConnected) return;
+      scalePaper();
+      paginateDocument(container,source);
+    });
+  };
+  scalePaper();refresh();
+  if(document.fonts) document.fonts.ready.then(refresh);
   if(typeof ResizeObserver==='function'){
-    documentObserver=new ResizeObserver(refresh);
-    documentObserver.observe(container);
+    // Device rotation or narrow screens only change the visual scale, not page breaks.
+    documentObserver=new ResizeObserver(scalePaper);
+    documentObserver.observe(fit);
+  } else {
+    const onResize=()=>{if(container.isConnected) scalePaper();else window.removeEventListener('resize',onResize);};
+    window.addEventListener('resize',onResize);
   }
-  const refreshImages=()=>{if(container.isConnected) requestAnimationFrame(()=>{if(container.isConnected) updateDocumentPages();});};
-  for(const image of container.querySelectorAll('img')){
-    if(!image.complete){
-      image.addEventListener('load',refreshImages,{once:true});
-      image.addEventListener('error',refreshImages,{once:true});
-    }
-    if(typeof image.decode==='function') image.decode().then(refreshImages,refreshImages);
-  }
-  refreshImages();
+  // Preload source images and give every clone a stable aspect ratio before measuring.
+  const images=Array.from(source.content.querySelectorAll('img'));
+  if(images.length) Promise.all(images.map(original=>new Promise(resolve=>{
+    const image=new Image();
+    image.onload=()=>{
+      if(image.naturalWidth&&image.naturalHeight){
+        original.width=image.naturalWidth;original.height=image.naturalHeight;
+      }
+      resolve();
+    };
+    image.onerror=resolve;image.src=original.src;
+  }))).then(refresh);
 }
 function renderView(){
   documentObserver?.disconnect();
@@ -894,6 +1172,7 @@ function renderView(){
   switch(tab){
     case 'overview':view.innerHTML=overviewMarkup(n);break;
     case 'experiments':view.innerHTML=experimentsMarkup(n);break;
+    case 'cellplate':view.innerHTML=cellPlateMarkup();break;
     case 'staining':view.innerHTML=mapSection(n,false);break;
     case 'qpcr':view.innerHTML=mapSection(n,true);break;
     case 'plates':view.innerHTML=platePreviewSection(n);break;
@@ -1067,6 +1346,11 @@ view.addEventListener('toggle',event=>{
 },true);
 view.addEventListener('input',event=>{
   const element=event.target;
+  if(element.dataset.cellTitle){
+    const plate=cellPlateById(element.dataset.cellTitle);
+    if(plate){plate.title=element.value;saveCellPlate('cell-title/'+plate.id);}
+    return;
+  }
   if(element.dataset.catalog){
     const card=element.closest('.map'), map=mapById(card.dataset.map);
     map[element.dataset.catalog]=element.value;
@@ -1207,7 +1491,18 @@ function rowsFromForm(form){
   return [...form.querySelectorAll('.ab-row')].map(row=>Object.fromEntries(['gene','host','wavelength'].map(key=>[key,row.querySelector('[name='+key+']').value.trim()]))).filter(row=>Object.values(row).some(Boolean));
 }
 view.addEventListener('submit',event=>{
-  const form=event.target, card=form.closest('.map');
+  const form=event.target;
+  if(form.dataset.cellEdit){
+    event.preventDefault();
+    const plate=cellPlateById(form.dataset.cellEdit);
+    if(!plate) return;
+    const keys=[...cellSelection(plate)];
+    if(!keys.length) return;
+    const data=Object.fromEntries(new FormData(form));
+    try{applyCellFields(plate,keys,data);}catch(error){form.querySelector('[data-cell-error]').textContent=error.message;return;}
+    cellSelected.delete(plate.id);saveCellPlate();renderView();notice('Cell Plate updated.');return;
+  }
+  const card=form.closest('.map');
   if(!card) return;
   event.preventDefault();
   const map=mapById(card.dataset.map), keys=selected.get(map.id);
@@ -1260,10 +1555,48 @@ view.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');
   if(!button) return;
   const {action:what,id}=button.dataset, n=activeNote();
-  const card=button.closest('.map'), map=card?mapById(card.dataset.map):null;
+  const card=button.closest('.map[data-map]'), map=card?mapById(card.dataset.map):null;
   let focus;
   notice();
   switch(what){
+    case 'cell-add':{
+      if(!Object.hasOwn(cellPlateTypes,id)) return;
+      state.cellPlates.push({id:newId(),type:id,title:'',wells:{}});
+      saveCellPlate();renderView();return;
+    }
+    case 'cell-select':{
+      const [plateId,key]=id.split('/'), plate=cellPlateById(plateId);
+      if(!plate||!cellCoords(plate.type).includes(key)) return;
+      const keys=cellSelection(plate);
+      if(keys.has(key)) keys.delete(key);else keys.add(key);
+      cellSelected.set(plateId,keys);refreshCellSelection(plate);return;
+    }
+    case 'cell-deselect':{
+      const plate=cellPlateById(id);
+      if(plate){cellSelected.delete(id);refreshCellSelection(plate);}
+      return;
+    }
+    case 'cell-mark-used':
+    case 'cell-mark-poor':
+    case 'cell-mark-active':{
+      const plate=cellPlateById(id),keys=plate?[...cellSelection(plate)]:[];
+      if(!keys.length) return;
+      markCellStatus(plate,keys,what==='cell-mark-used'?'used':what==='cell-mark-poor'?'poor':'');
+      cellSelected.delete(id);saveCellPlate();renderView();return;
+    }
+    case 'cell-clear':{
+      const plate=cellPlateById(id), keys=plate?[...cellSelection(plate)]:[];
+      if(!keys.length||!await requestApproval('Clear the selected Cell Plate wells?','Clear')) return;
+      if(cellPlateById(id)!==plate) return;
+      for(const key of keys) delete plate.wells[key];
+      cellSelected.delete(id);saveCellPlate();renderView();return;
+    }
+    case 'cell-remove':{
+      const plate=cellPlateById(id);
+      if(!plate||!await requestApproval('Delete this shared Cell Plate layout?','Delete')) return;
+      if(cellPlateById(id)!==plate) return;
+      state.cellPlates=state.cellPlates.filter(p=>p.id!==id);cellSelected.delete(id);saveCellPlate();renderView();return;
+    }
     case 'clear-selection':
       selected.delete(id);anchors.delete(id);showSelection(card,map);return;
     case 'assign-qpcr':{
