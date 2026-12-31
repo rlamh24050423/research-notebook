@@ -955,11 +955,11 @@ function previewPalette(index){
 }
 function plateSampleColors(map,wells){
   const names=[...new Set(wells.map(key=>map.wells[key]?.sample).filter(Boolean))];
-  return new Map(names.map((name,index)=>[name,previewPalette(index)]));
+  return new Map(names.map((name,index)=>[name,map.type==='qpcr'?Runs.sampleColor(index):previewPalette(index)]));
 }
 function runSampleColors(maps){
   const names=[...new Set(maps.flatMap(m=>coords(m).map(key=>m.wells[key]?.sample).filter(Boolean)))];
-  return new Map(names.map((name,index)=>[name,previewPalette(index)]));
+  return new Map(names.map((name,index)=>[name,Runs.sampleColor(index)]));
 }
 function targetInkStyle(colors,target){
   const ink=colors.get(String(target||'').trim());
