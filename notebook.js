@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const view = $('view');
+const Runs=window.RNRuns;
 const ARCHIVE_START = '2026-12-01';
 const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','cDNA Synthesis'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
 const CELL_PLATE_KEY='Cell Plate';
@@ -16,7 +17,6 @@ const cellPlateTypes={
 const mapTypes = {if96:'96-well Staining Plate',slide:'Glass Slide',qpcr:'96-well qRT-PCR Plate',if8:'Archived 8-well Plate'};
 const palette = ['#a97977','#ba9654','#77967a','#8b7da1','#658a9b'];
 const wellColors = ['#e6eee3','#f0e4f1','#faedd3','#dfeef3','#f7e5df','#e4e7f8'];
-const months = Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2024,i,1))));
 const seoulToday = (now=new Date()) => {
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(part=>[part.type,part.value]));
   return parts.year+'-'+parts.month+'-'+parts.day;
@@ -32,7 +32,7 @@ const getCalendarToday = (now=new Date()) => {const date=seoulToday(now);return 
 const firstNoteDate=getCalendarToday();
 const noteFor = date => ({date,title:'',objective:'',results:'',discussion:'',future:'',batches:[],tasks:[],maps:[],panels:[],photos:[],samples:[],targets:[]});
 const batchFor = () => ({id:newId(),name:'',start:'',samples:'',conditions:'',history:'',protocol:'',checked:false});
-const mapFor = type => ({id:newId(),type,title:'',columns:4,wells:{},...(type==='qpcr'?{sampleList:'',targetList:''}:{})});
+const mapFor = type => ({id:newId(),type,title:'',columns:4,wells:{},...(type==='qpcr'?{sampleList:'',targetList:'',layout:'plate'}:{})});
 const activeNote = () => state.notes[state.active];
 const collectionItem = (kind,id) => activeNote()[kind].find(item=>item.id===id);
 const mapById = id => collectionItem('maps',id);
@@ -42,7 +42,8 @@ let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNo
 let tab='overview', editingDocument=false, documentPage=0, documentObserver;
 let photoDate='', printSelection=null, imagePending=false, clipboardReading=false;
 let cellSelected=new Map();
-let selected=new Map(), anchors=new Map(), folds=new Map(), archiveYears=new Set(), archiveMonths=new Set(), activeDrag=null;
+let selected=new Map(), anchors=new Map(), folds=new Map(), activeDrag=null;
+let archiveMonth=firstNoteDate.slice(0,7);
 let menuDate='', menuTrigger=null, copyMode='note';
 function records(items){
   if(!Array.isArray(items)||items.some(item=>!record(item)||typeof item.id!=='string'||!item.id||item.id.includes('/'))||
@@ -55,6 +56,7 @@ function antibodiesOf(data){
 }
 const antibodyText = rows => (rows||[]).map(row=>[row.gene,row.host,row.wavelength].filter(Boolean).join(' / ')).filter(Boolean).join('\n');
 function shape(map){
+  if(map.type==='qpcr') return Runs.shape(map);
   if(map.type==='slide') return {rows:2,columns:map.columns};
   if(map.type==='if8') return {rows:2,columns:4};
   return {rows:8,columns:12};
@@ -112,6 +114,11 @@ function normalize(input){
     n.maps=records(entry.maps).map(m=>{
       if(!Object.hasOwn(mapTypes,m.type)||!record(m.wells)) throw Error('A saved note contains an invalid plate.');
       const map={...textFields(m,['id','title','type']),columns:Math.min(4,Math.max(1,Math.trunc(Number(m.columns))||4)),wells:{}};
+      if(map.type==='qpcr'){
+        map.runId=typeof m.runId==='string'&&m.runId&&!m.runId.includes('/')?m.runId:map.id;
+        map.layout=m.layout==='strip'?'strip':'plate';
+        if(Runs.isStrip(map))map.stripCount=Runs.shape({type:'qpcr',layout:'strip',stripCount:m.stripCount}).rows;
+      }
       for(const [oldKey,cell] of Object.entries(m.wells)){
         const spot=legacy&&m.type==='slide'?Number(oldKey.slice(1))-1:-1;
         const key=spot>=0?String.fromCharCode(65+Math.floor(spot/4))+(spot%4+1):oldKey;
@@ -313,8 +320,7 @@ function applySnapshot(shared,preferredDate=state.active){
     selected.clear();anchors.clear();activeDrag=null;documentPage=0;
     editingDocument=false;tab='overview';
   }
-  if(state.active) revealArchive(state.active);
-  else revealArchive(ARCHIVE_START);
+  if(state.active!==currentDate) revealArchive(state.active||getCalendarToday());
   resetHistory();
   render();
 }
@@ -539,8 +545,7 @@ window.addEventListener('beforeunload',event=>{
   if(syncDirty||manualSavePending||imagePending){event.preventDefault();event.returnValue='';}
 });
 function revealArchive(date){
-  archiveYears.add(date.slice(0,4));
-  archiveMonths.add(date.slice(0,7));
+  archiveMonth=date.slice(0,7);
 }
 function openDate(date){
   if(!archiveDateValid(date)) return;
@@ -579,23 +584,12 @@ function noteHasContent(n){
   return Boolean(n.title||n.objective||n.results||n.discussion||n.future||n.batches.length||n.tasks.length||n.maps.length||n.panels.length||n.photos.length||n.samples.some(item=>item.name.trim())||n.targets.some(item=>item.name.trim())||Object.values(n.legacy||{}).some(Boolean));
 }
 function renderArchive(){
-  const dates=Object.keys(state.notes).filter(archiveDateValid);
-  const recordedMonths=new Set([ARCHIVE_START.slice(0,7),...dates.map(date=>date.slice(0,7))]);
-  const years=new Set([...recordedMonths].map(month=>month.slice(0,4)));
-  $('archive').innerHTML=[...years].sort().map(yearId=>{
-    return '<details class="year" data-year="'+yearId+'"'+(archiveYears.has(yearId)?' open':'')+'><summary>'+yearId+'</summary><div class="year-body">'+months.map((name,index)=>{
-      const prefix=yearId+'-'+pad(index+1), count=dates.filter(date=>date.startsWith(prefix+'-')).length;
-      if(!recordedMonths.has(prefix)) return '';
-      return '<details class="month" data-month="'+prefix+'"'+(archiveMonths.has(prefix)?' open':'')+'><summary>'+name+(count?'<span class="count">'+count+'</span>':'')+'</summary><div class="dates">'+
-        Array.from({length:31},(_,offset)=>{
-          const date=prefix+'-'+pad(offset+1), n=state.notes[date];
-          if(!archiveDateValid(date)||state.deletedDates.includes(date)) return '';
-          const row='<button type="button" class="date-link'+(n?'':' empty')+'" data-date="'+date+'" aria-label="'+esc(date+(n?.title?' '+n.title:''))+'"'+(date===state.active?' aria-current="date"':'')+'><time datetime="'+date+'">'+pad(offset+1)+'</time><span>'+esc(n?(n.title||'Untitled note'):'')+'</span></button>';
-          return n?'<div class="archive-row">'+row+'<button class="date-options" type="button" data-note-menu="'+date+
-            '" aria-label="Options for '+date+'" aria-haspopup="menu">⋯</button></div>':row;
-        }).join('')+'</div></details>';
-    }).join('')+'</div></details>';
-  }).join('');
+  $('archive').innerHTML=window.RNCalendar.renderCalendar({month:archiveMonth,active:state.active,today:getCalendarToday(),notes:state.notes,start:ARCHIVE_START});
+}
+function navigateArchive(month,focusSelector){
+  if(month<ARCHIVE_START.slice(0,7))return;
+  closeArchiveMenu();archiveMonth=month;renderArchive();
+  if(focusSelector)$('archive').querySelector(focusSelector)?.focus({preventScroll:true});
 }
 function renderTabs(){
   $('tabs').innerHTML=tabs.map(([key,label])=>'<button type="button" role="tab" id="tab-'+key+'" aria-controls="view" aria-selected="'+(key===tab)+'" tabindex="'+(key===tab?'0':'-1')+'" data-tab="'+key+'">'+label+'</button>').join('');
@@ -749,9 +743,10 @@ function mapEditor(map,selection){
     '<div class="actions"><button class="primary">Save</button>'+action('clear-stain','Clear',map.id,'remove','Clear Assignment')+action('clear-selection','Deselect',map.id)+'</div></form>';
   return fold('assign/'+map.id,'Position Assignment',editor,{className:'inner-fold',heading:'h4'});
 }
+function layoutLabel(map){return Runs.isStrip(map)?'8-well Strips':mapTypes[map.type];}
 function mapMarkup(map){
   const {rows,columns}=shape(map), keys=coords(map), selection=selected.get(map.id)||new Set();
-  const sampleColors=plateSampleColors(map,keys);
+  const sampleColors=map.type==='qpcr'?runSampleColors(activeNote().maps.filter(m=>m.type==='qpcr'&&Runs.runId(m)===Runs.runId(map))):plateSampleColors(map,keys);
   let grid='<span></span>'+Array.from({length:columns},(_,i)=>'<span class="axis">'+(i+1)+'</span>').join('');
   for(let row=0;row<rows;row++){
     grid+='<span class="axis">'+String.fromCharCode(65+row)+'</span>';
@@ -769,11 +764,10 @@ function mapMarkup(map){
   const table='<div class="assignment-table">'+wellsTable(map,selection.size?selection:null)+'</div>'+archivedSlide(map);
   const assignments=map.type==='qpcr'?fold('assignments/'+map.id,'Position Assignments',table,{className:'inner-fold',heading:'h4'}):
     '<h4>Position Assignments</h4>'+table;
-  const title='<div class="section-head"><h3 class="layout-title">'+esc(map.title||mapTypes[map.type])+'</h3></div>';
-  const content='<div class="map-top">'+input('Layout Name',map.title,'maps/'+map.id+'/title')+slide+remove('remove-map',map.id,'Delete layout')+'</div>'+
-    plateCatalogs(map)+'<div class="grid-overflow"><div class="plate'+(columns===12?' dense':'')+'" style="--columns:'+columns+'">'+grid+'</div></div>'+
-    '<div class="editor-panel" style="margin-top:9px">'+mapEditor(map,selection)+'</div><div style="margin-top:9px">'+assignments+'</div>'+
-    (map.type==='qpcr'?window.RNQPCR.masterMixPanel(map.id):'');
+  const title='<div class="section-head"><h3 class="layout-title">'+esc(map.title||layoutLabel(map))+'</h3></div>';
+  const content='<div class="map-top">'+input('Layout Name',map.title,'maps/'+map.id+'/title')+slide+(Runs.isStrip(map)&&Runs.shape(map).rows>1?action('remove-last-strip','− Strip',map.id,'','Remove last strip'):'')+remove('remove-map',map.id,'Delete layout')+'</div>'+
+    plateCatalogs(map)+'<div class="grid-overflow"><div class="plate'+(columns===12?' dense':Runs.isStrip(map)?' strip-grid':'')+'" style="--columns:'+columns+'">'+grid+'</div></div>'+
+    '<div class="editor-panel" style="margin-top:9px">'+mapEditor(map,selection)+'</div><div style="margin-top:9px">'+assignments+'</div>';
   return '<article class="map" data-map="'+esc(map.id)+'">'+title+content+'</article>';
 }
 function cellPlateById(id){return state.cellPlates.find(plate=>plate.id===id);}
@@ -900,12 +894,38 @@ function applyCellFields(plate,keys,values){
   }
   for(const [key,well] of updates) plate.wells[key]=well;
 }
+function runMarkup(run,index){
+  const buttons=action('add-run-layout','+ 96-well',run.id+'/plate')+action('add-run-layout','+ 8-well strip',run.id+'/strip');
+  return '<section class="qpcr-run" data-qpcr-run="'+esc(run.id)+'"><div class="section-head"><h3>Run '+(index+1)+'</h3><div class="actions">'+buttons+'</div></div><div class="stack">'+run.maps.map(mapMarkup).join('')+'</div><div class="qpcr-master-mix" data-run-mix>'+Runs.mixMarkup(run.maps)+'</div></section>';
+}
 function mapSection(n,isQPCR){
-  const maps=n.maps.filter(map=>(map.type==='qpcr')===isQPCR);
-  const content='<div class="actions" style="margin-bottom:11px">'+action('add-map','+ 96-well',isQPCR?'qpcr':'if96','primary')+
-    (isQPCR?'':action('add-map','+ Slide','slide'))+'</div><div class="stack">'+
-    (maps.map(mapMarkup).join('')||'<p class="muted">Add a layout to assign positions.</p>')+'</div>';
-  return section(isQPCR?'qRT-PCR Plate Design':'Staining Layout',content);
+  if(isQPCR){
+    const runs=Runs.groupRuns(n.maps);
+    return section('qRT-PCR Plate Design','<div class="actions" style="margin-bottom:11px">'+action('add-run','+ 96-well','plate','primary')+action('add-run','+ 8-well strip','strip','primary')+'</div><p class="muted run-help">Add a new run for a different time. Add layouts inside a run for simultaneous runs.</p><div class="stack">'+(runs.map(runMarkup).join('')||'<p class="muted">Add a layout to start a run.</p>')+'</div>');
+  }
+  const maps=n.maps.filter(map=>map.type!=='qpcr');
+  return section('Staining Layout','<div class="actions" style="margin-bottom:11px">'+action('add-map','+ 96-well','if96','primary')+action('add-map','+ Slide','slide')+'</div><div class="stack">'+(maps.map(mapMarkup).join('')||'<p class="muted">Add a layout to assign positions.</p>')+'</div>');
+}
+function addRunLayout(n,type,id=null){
+  const group=id?n.maps.filter(m=>m.type==='qpcr'&&Runs.runId(m)===id):[];
+  if(id&&!group.length)return null;
+  if(type==='strip'){
+    const stack=group.find(m=>Runs.isStrip(m)&&Runs.shape(m).rows<Runs.MAX_STRIPS);
+    if(stack){stack.stripCount=Runs.shape(stack).rows+1;return stack;}
+  }
+  const layout=mapFor('qpcr');
+  layout.runId=id||layout.id;layout.layout=type==='strip'?'strip':'plate';
+  if(type==='strip')layout.stripCount=1;
+  for(const [field,source] of [['sampleList','samples'],['targetList','targets']]){
+    layout[field]=group.length?[...new Set(group.flatMap(m=>(m[field]||'').split(',').map(x=>x.trim()).filter(Boolean)))].join(', '):
+      n[source].map(item=>item.name).join(', ');
+  }
+  n.maps.push(layout);return layout;
+}
+function refreshRunMix(map){
+  if(map.type!=='qpcr')return;
+  const id=Runs.runId(map),run=[...view.querySelectorAll('[data-qpcr-run]')].find(el=>el.dataset.qpcrRun===id);
+  if(run)run.querySelector('[data-run-mix]').innerHTML=Runs.mixMarkup(activeNote().maps.filter(m=>m.type==='qpcr'&&Runs.runId(m)===id));
 }
 function previewPalette(index){
   const hues=[2,28,50,128,205,236,278];
@@ -919,31 +939,38 @@ function plateSampleColors(map,wells){
   const names=[...new Set(wells.map(key=>map.wells[key]?.sample).filter(Boolean))];
   return new Map(names.map((name,index)=>[name,previewPalette(index)]));
 }
-function platePreview(map,index,compact=false){
-  const wells=coords(map), colors=plateSampleColors(map,wells), names=[...colors.keys()];
-  const numbered='<span></span>'+Array.from({length:12},(_,i)=>'<span class="plate-axis">'+(i+1)+'</span>').join('');
-  const rows=Array.from({length:8},(_,row)=>'<span class="plate-axis">'+String.fromCharCode(65+row)+'</span>'+
-    wells.slice(row*12,row*12+12).map(key=>{
+function runSampleColors(maps){
+  const names=[...new Set(maps.flatMap(m=>coords(m).map(key=>m.wells[key]?.sample).filter(Boolean)))];
+  return new Map(names.map((name,index)=>[name,previewPalette(index)]));
+}
+function platePreview(map,index,compact=false,runColors=null){
+  const wells=coords(map), strip=Runs.isStrip(map), {columns}=shape(map), allColors=runColors||plateSampleColors(map,wells);
+  const names=[...new Set(wells.map(k=>map.wells[k]?.sample).filter(Boolean))], colors=new Map(names.map(name=>[name,allColors.get(name)]));
+  const numbered='<span></span>'+Array.from({length:columns},(_,i)=>'<span class="plate-axis">'+(i+1)+'</span>').join('');
+  const rows=Runs.visibleRows(map).map(({row,keys})=>'<span class="plate-axis">'+String.fromCharCode(65+row)+'</span>'+
+    keys.map(key=>{
       const {sample='',target=''}=map.wells[key]||{};
+      if(strip&&!Runs.assigned(map.wells[key]))return '<span class="strip-gap" aria-hidden="true"></span>';
       const tooltip=[key,sample,target].filter(Boolean).join(' · ');
       return '<div class="preview-well" data-preview-well="'+key+'" title="'+esc(tooltip)+'" aria-label="'+esc(tooltip)+'"'+
         (sample?' style="--sample-color:'+colors.get(sample)+'"':'')+'><span class="plate-target"'+(compact?' style="--target-chars:'+Math.max(1,Array.from(target).length)+'"':'')+'>'+esc(target)+'</span></div>';
     }).join('')).join('');
-  const legend=names.length?'<ul>'+names.map(name=>'<li style="--sample-color:'+colors.get(name)+'">'+esc(name)+'</li>').join('')+'</ul>':
-    '<p class="muted">No samples assigned.</p>';
-  return '<article class="plate-card'+(compact?' plate-card-compact':'')+'"><h3>'+esc(map.title||'Plate '+(index+1))+'</h3><div class="plate-preview-layout">'+
-    '<div class="plate-preview-grid" aria-label="96-well plate">'+numbered+rows+'</div>'+
-    '<aside class="plate-legend"><h4>Samples</h4>'+legend+'</aside></div></article>';
+  const legend=names.length?'<ul>'+names.map(name=>'<li style="--sample-color:'+colors.get(name)+'">'+esc(name)+'</li>').join('')+'</ul>':'<p class="muted">No samples assigned.</p>';
+  return '<article class="plate-card'+(compact?' plate-card-compact':'')+(strip?' strip-card':'')+'"><h3>'+esc(map.title||(strip?'8-well Strips':'Plate '+(index+1)))+'</h3><div class="plate-preview-layout">'+
+    '<div class="plate-preview-grid" aria-label="'+(strip?'8-well strips':'96-well plate')+'">'+numbered+rows+'</div><aside class="plate-legend"><h4>Samples</h4>'+legend+'</aside></div></article>';
+}
+function runPreview(n,compact=false){
+  return Runs.groupRuns(n.maps).map((run,index)=>{
+    const colors=runSampleColors(run.maps),cards=run.maps.map((map,i)=>mapHasData(map)?platePreview(map,i,compact,colors):'').join('');
+    return cards?'<section class="run-preview"><h3>Run '+(index+1)+'</h3>'+(compact?cards:'<div class="stack">'+cards+'</div>')+'</section>':'';
+  }).join('');
 }
 function platePreviewSection(n){
-  const maps=n.maps.filter(map=>map.type==='qpcr');
-  const previews=maps.map((map,i)=>mapHasData(map)?platePreview(map,i):'').join('');
-  return section('96-Well Plates',previews?'<div class="stack">'+previews+'</div>':
-    '<p class="muted">Assign wells in qRT-PCR to preview a plate here.</p>');
+  const previews=runPreview(n);
+  return section('qRT-PCR Plates & Strips',previews?'<div class="stack">'+previews+'</div>':'<p class="muted">Assign wells in qRT-PCR to preview layouts here.</p>');
 }
 function documentPlates(n){
-  const maps=n.maps.filter(map=>map.type==='qpcr');
-  const cards=maps.map((map,index)=>mapHasData(map)?platePreview(map,index,true):'').join('');
+  const cards=runPreview(n,true);
   return cards?'<section class="doc-plates"><h2>qRT-PCR Plates</h2>'+cards+'</section>':'';
 }
 function documentMarkup(n){return '<article class="doc">'+documentContent(n)+'</article>';}
@@ -1227,14 +1254,16 @@ $('tabs').addEventListener('keydown',event=>{
   }
   event.preventDefault();chooseTab(tabs[index][0],true);
 });
-$('archive').addEventListener('toggle',event=>{
-  const {year,month}=event.target.dataset;
-  if(year) event.target.open?archiveYears.add(year):archiveYears.delete(year);
-  if(month) event.target.open?archiveMonths.add(month):archiveMonths.delete(month);
-},true);
+$('archive').addEventListener('change',event=>{
+  if(event.target.matches('[data-calendar-month]'))navigateArchive(event.target.value,'[data-calendar-month]');
+});
 $('archive').addEventListener('click',event=>{
+  const shift=event.target.closest('[data-calendar-shift]');
+  if(shift){const delta=Number(shift.dataset.calendarShift);navigateArchive(window.RNCalendar.shiftMonth(archiveMonth,delta),'[data-calendar-shift="'+delta+'"]:not(:disabled)');return;}
+  if(event.target.closest('[data-calendar-today]')){closeArchiveMenu();notice();openDate(getCalendarToday());return;}
+  if(event.target.closest('[data-calendar-current]')&&state.active){navigateArchive(state.active.slice(0,7),'[aria-current=date]');return;}
   const button=event.target.closest('[data-date]');
-  if(button){closeArchiveMenu();notice();openDate(button.dataset.date);return;}
+  if(button){closeArchiveMenu();notice();openDate(button.dataset.date);$('archive').querySelector('[aria-current=date]')?.focus({preventScroll:true});return;}
   const options=event.target.closest('[data-note-menu]');
   if(options) showArchiveMenu(options,0,0);
 });
@@ -1376,8 +1405,14 @@ view.addEventListener('input',event=>{
   }
   if(element.dataset.catalog){
     const card=element.closest('.map'), map=mapById(card.dataset.map);
-    map[element.dataset.catalog]=element.value;
-    if(selected.get(map.id)?.size) showSelection(card,map);
+    const field=element.dataset.catalog;
+    const siblings=activeNote().maps.filter(m=>m.type==='qpcr'&&Runs.runId(m)===Runs.runId(map));
+    for(const sibling of siblings){
+      sibling[field]=element.value;
+      const other=[...view.querySelectorAll('.map[data-map]')].find(el=>el.dataset.map===sibling.id);
+      if(other&&other!==card){const input=other.querySelector('[data-catalog="'+field+'"]');if(input)input.value=element.value;}
+      if(other&&selected.get(sibling.id)?.size)showSelection(other,sibling);
+    }
     save(historyTextGroup(element));return;
   }
   if(!element.dataset.bind||element.tagName==='SELECT') return;
@@ -1385,16 +1420,18 @@ view.addEventListener('input',event=>{
   const value=element.type==='checkbox'?element.checked:element.value;
   if(!id) activeNote()[kind]=value;
   else collectionItem(kind,id)[field]=value;
-  if(kind==='maps'&&field==='title') element.closest('.map').querySelector('.layout-title').textContent=value||mapTypes[mapById(id).type];
+  if(kind==='maps'&&field==='title') element.closest('.map').querySelector('.layout-title').textContent=value||layoutLabel(mapById(id));
   if(kind==='photos'&&field==='caption'){
     const photo=collectionItem(kind,id);
     element.closest('figure').querySelector('img').alt=value||'Result photo';
   }
   if(kind==='title'){
+    const summary=$('archive').querySelector('[data-current-note-title]');
+    if(summary)summary.textContent=value||'Untitled note';
     const row=$('archive').querySelector('[aria-current=date]');
     if(row){
-      row.querySelector('span').textContent=value||'Untitled note';
-      row.setAttribute('aria-label',state.active+(value?' '+value:''));
+      const label=state.active+' · '+(value||'Untitled note')+(state.active===getCalendarToday()?' · Today':'');
+      row.setAttribute('aria-label',label);row.title=label;
     }
   }
   if(kind==='batches'&&field==='start') element.closest('.batch,.doc-block').querySelector('output').value=dayValue(value,state.active);
@@ -1407,7 +1444,6 @@ view.addEventListener('input',event=>{
 });
 view.addEventListener('change',async event=>{
   const element=event.target;
-  if(element.matches('[data-mix-count]')){window.RNQPCR.updateMasterMix(element);return;}
   const parts=element.dataset.bind?.split('/');
   if(element.tagName!=='SELECT'||parts?.[2]!=='columns') return;
   const map=mapById(parts[1]), columns=Number(element.value);
@@ -1432,6 +1468,19 @@ function replaceCard(card,map){
   const updated=template.content.firstElementChild;
   card.replaceWith(updated);
   updated.querySelector('.grid-overflow').scrollLeft=scroll;
+  if(map.type==='qpcr'){
+    const group=activeNote().maps.filter(m=>m.type==='qpcr'&&Runs.runId(m)===Runs.runId(map)),colors=runSampleColors(group);
+    for(const member of group){
+      const other=[...view.querySelectorAll('.map[data-map]')].find(el=>el.dataset.map===member.id);
+      if(!other)continue;
+      for(const well of other.querySelectorAll('[data-well]')){
+        const color=colors.get(member.wells[well.dataset.well]?.sample);
+        well.classList.toggle('filled',!!color);
+        if(color)well.style.setProperty('--well-color',color);else well.style.removeProperty('--well-color');
+      }
+    }
+    refreshRunMix(map);
+  }
   return updated;
 }
 function rectangle(map,from,to){
@@ -1675,6 +1724,13 @@ view.addEventListener('click',async event=>{
       const task={id:newId(),text:'',done:false};n.tasks.push(task);focus='tasks/'+task.id+'/text';break;
     }
     case 'remove-task':n.tasks=n.tasks.filter(task=>task.id!==id);break;
+    case 'add-run':
+    case 'add-run-layout':{
+      const [group,type]=what==='add-run-layout'?id.split('/'):[null,id];
+      const layout=addRunLayout(n,type,group);
+      if(!layout)return;
+      focus='maps/'+layout.id+'/title';break;
+    }
     case 'add-map':{
       const layout=mapFor(id);
       if(id==='qpcr'&&!n.maps.some(map=>map.type==='qpcr')){
@@ -1682,6 +1738,15 @@ view.addEventListener('click',async event=>{
         layout.targetList=n.targets.map(item=>item.name).join(', ');
       }
       n.maps.push(layout);focus='maps/'+layout.id+'/title';break;
+    }
+    case 'remove-last-strip':{
+      if(!map||!Runs.isStrip(map)||Runs.shape(map).rows<=1)return;
+      const last=String.fromCharCode(65+Runs.shape(map).rows-1);
+      const keys=coords(map).filter(k=>k.startsWith(last));
+      if(keys.some(k=>Runs.assigned(map.wells[k]))&&!await requestApproval('Delete the last strip and its assignments?','Delete'))return;
+      if(activeNote()!==n||mapById(id)!==map)return;
+      keys.forEach(k=>delete map.wells[k]);map.stripCount=Runs.shape(map).rows-1;
+      selected.delete(id);anchors.delete(id);break;
     }
     case 'remove-map':
       if(mapHasData(map)&&!await requestApproval('Delete this layout and its assignments?','Delete')) return;
@@ -1892,22 +1957,24 @@ async function drawNotebookSheets(notes){
   function heading(value){
     fit(32); y+=7;text(value,9,true,6);
   }
-  function drawPlate(map,index){
-    const keys=coords(map),colors=plateSampleColors(map,keys);
-    const plateWidth=Math.min(columns,299),axis=10,cell=(plateWidth-axis)/12;
+  function drawPlate(map,index,runColors){
+    const keys=coords(map),strip=Runs.isStrip(map),{columns:wellColumns}=shape(map),rows=Runs.visibleRows(map);
+    const colors=new Map([...new Set(keys.map(k=>map.wells[k]?.sample).filter(Boolean))].map(name=>[name,runColors.get(name)]));
+    const plateWidth=Math.min(columns,299),axis=10,cell=(plateWidth-axis)/wellColumns;
     const wellWidth=cell-1, wellHeight=16.5, rowHeight=wellHeight+1;
-    fit(rowHeight*8+29);
-    text(map.title||'Plate '+(index+1),8,true,3);
+    fit(Math.min(rowHeight*rows.length+29,limit-margin));
+    text(map.title||(strip?'8-well Strips':'Plate '+(index+1)),8,true,3);
     const anchor=x, header=y;
     font(5.5);context.fillStyle='#202020';
-    for(let col=0;col<12;col++) context.fillText(String(col+1),anchor+axis+col*cell+2,header);
+    for(let col=0;col<wellColumns;col++) context.fillText(String(col+1),anchor+axis+col*cell+2,header);
     y+=10;
-    for(let row=0;row<8;row++){
-      font(5.5);context.fillStyle='#202020';
+    for(const {row,keys:rowKeys} of rows){
+      fit(rowHeight);font(5.5);context.fillStyle='#202020';
       context.fillText(String.fromCharCode(65+row),anchor,y+2);
-      for(let col=0;col<12;col++){
-        const index=row*12+col, left=anchor+axis+col*cell;
-        const {sample,target}=map.wells[keys[index]]||{};
+      for(let col=0;col<wellColumns;col++){
+        const left=anchor+axis+col*cell,well=map.wells[rowKeys[col]];
+        if(strip&&!Runs.assigned(well))continue;
+        const {sample,target}=well||{};
         context.fillStyle=colors.get(sample)||'#f5f5f5';
         context.fillRect(left,y,wellWidth,wellHeight);
         if(target){
@@ -1951,8 +2018,14 @@ async function drawNotebookSheets(notes){
         field('Protocol / Reagent Lot / File',batch.protocol,7.5);
       }
     }
-    const plates=note.maps.filter(map=>map.type==='qpcr'&&mapHasData(map));
-    if(plates.length){heading('qRT-PCR Plates');plates.forEach(drawPlate);}
+    const runs=Runs.groupRuns(note.maps);
+    if(runs.some(run=>run.maps.some(mapHasData))){
+      heading('qRT-PCR Plates');runs.forEach((run,i)=>{
+        if(!run.maps.some(mapHasData))return;
+        text('Run '+(i+1),8,true,3);const colors=runSampleColors(run.maps);
+        run.maps.forEach((m,j)=>{if(mapHasData(m))drawPlate(m,j,colors);});
+      });
+    }
     if(note.results||note.photos.length){
       heading('Results & Interpretation');
       if(note.results) text(note.results);

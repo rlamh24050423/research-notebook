@@ -187,3 +187,47 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .qpcr-mix-controls .muted{padding-bottom:8px}
 .qpcr-master-mix [data-mix-output] .qpcalc-result{margin:0;max-width:480px}
 .qpcr-master-mix table{min-width:0}
+
+/* Compact month calendar: no internal date-list scrollbar. */
+.archive{display:block;max-height:none;overflow:visible;padding:0}
+.archive-calendar{min-width:0;border:1px solid var(--line);background:var(--paper);border-radius:2px;padding:7px}
+.calendar-nav{display:grid;grid-template-columns:26px minmax(0,1fr) 26px;gap:3px;align-items:center;margin-bottom:8px}
+.calendar-nav button{padding:1px;font-size:20px;line-height:1.2;min-height:30px}
+.calendar-nav select{padding:4px 2px;font-size:12px;font-weight:700;text-align:center;min-height:30px}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;align-items:center}
+.calendar-weekday{font-size:9px;text-align:center;color:var(--muted);font-weight:650;padding:2px 0 4px}
+.calendar-day,.calendar-blank{min-width:0;min-height:28px}
+.calendar-day{position:relative;display:flex;align-items:center;justify-content:center;padding:0 0 3px;border:1px solid transparent;background:transparent;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.calendar-day.has-note{font-weight:700;color:var(--ink)}
+.calendar-dot{position:absolute;bottom:2px;width:4px;height:4px;border-radius:50%;background:currentColor}
+.calendar-day.is-today{border-color:var(--selected-border)}
+.calendar-day[aria-current=date]{background:var(--green);color:white;border-color:var(--accent-text);font-weight:700}
+.calendar-day[aria-current=date]:hover{background:var(--primary-hover);color:white}
+.calendar-footer{display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:6px}
+.calendar-footer button{padding:3px 8px;font-size:11px}
+.calendar-key{display:flex;gap:5px;align-items:center;font-size:10px;color:var(--muted)}
+.calendar-key i{width:5px;height:5px;background:currentColor;border-radius:50%}
+.calendar-note{border-top:1px solid var(--line);margin-top:8px;padding-top:7px;display:grid;grid-template-columns:minmax(0,1fr) 26px;gap:3px;align-items:center}
+.calendar-note-link{min-width:0;display:grid;gap:1px;text-align:left;padding:4px 5px;border-color:transparent;background:transparent}
+.calendar-note-link time{font-size:10px;color:var(--muted)}
+.calendar-note-link span{font-size:12px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:650px){.archive{max-height:none}.archive-calendar{padding:9px}.calendar-day,.calendar-blank{min-height:32px}.calendar-weekday{font-size:11px}.calendar-day{font-size:13px}.calendar-nav{grid-template-columns:34px minmax(0,1fr) 34px}.calendar-nav select{font-size:13px}.calendar-nav button,.calendar-nav select{min-height:34px}}
+
+/* A run is one simultaneous qPCR session; layouts share one sample-wise mix. */
+.qpcr-run{border:1px solid var(--line);border-radius:2px;padding:14px;background:var(--soft);min-width:0}
+.qpcr-run>.section-head{margin-bottom:14px;align-items:center}
+.qpcr-run>.section-head h3{font-size:17px}
+.qpcr-run .map{background:var(--paper)}
+.run-help{margin:0 0 12px}
+.plate.strip-grid{grid-template-columns:20px repeat(8,minmax(36px,1fr));min-width:340px;max-width:550px}
+.qpcr-run .qpcr-master-mix{background:var(--surface);padding:13px;border:1px solid var(--line);margin-top:14px}
+.run-mix-group{margin-top:14px;max-width:480px}
+.run-mix-group h4{font-size:14px;overflow-wrap:anywhere;margin:0 0 3px}
+.run-mix-group table{font-size:13px}
+.run-mix-group th:last-child,.run-mix-group td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.strip-card .plate-preview-grid{grid-template-columns:19px repeat(8,minmax(0,1fr))}
+.strip-card .plate-preview-layout{grid-template-columns:minmax(340px,1fr) minmax(100px,19%);max-width:700px}
+.strip-gap{visibility:hidden}
+.plate-card-compact.strip-card .plate-preview-grid{grid-template-columns:1em repeat(8,minmax(0,1fr))}
+.doc-plates .run-preview>h3{font-size:9pt;margin:7px 0 4px}
+.run-preview>h3{margin:0 0 8px}
