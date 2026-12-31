@@ -132,17 +132,19 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 
 .cell-well.cell-filled,.cell-well.cell-filled[aria-pressed=true]{background:var(--cell-color);color:#202020;border-color:#b5b5b5}
 .cell-well.cell-poor,.cell-well.cell-poor[aria-pressed=true]{background:#f5c5c7;color:#202020;border-color:#d59da1}
-.cell-well.cell-used,.cell-well.cell-used[aria-pressed=true]{background:#454545;color:#fff;border-color:#444;justify-content:center}
+.cell-well.cell-used,.cell-well.cell-used[aria-pressed=true]{background:#bcbcbc;color:#333;border-color:#a5a5a5;justify-content:center}
 .cell-well.cell-used .cell-used-dash{font-size:23px;font-weight:700;line-height:1}
 .cell-well.cell-filled .cell-position,.cell-well.cell-poor .cell-position{color:#555}
 .cell-well[aria-pressed=true]{outline:2px solid var(--well-focus);outline-offset:-2px}
-.cell-used-action{background:#454545;color:#fff}
+.cell-used-action{background:#bcbcbc;color:#333;border-color:#a5a5a5}
 .cell-poor-action{background:#f5c5c7;color:#202020;border-color:#d59da1}
 .cell-edit .actions{flex-wrap:wrap}
 
-.cell-well.cell-used[aria-pressed=true]{outline-color:#e9e9e9}
+.cell-well.cell-used[aria-pressed=true]{outline-color:#525252}
 
 /* Cell information is centered as one stack; rows grow rather than clipping optional fields. */
 .cell-grid{align-items:stretch}
 .cell-well{height:auto;justify-content:center;align-items:center}
 .cell-well .cell-medium,.cell-well .cell-other{font-size:10px;max-width:100%;overflow-wrap:anywhere}
+
+.cell-card-actions{gap:6px;flex-wrap:nowrap}.cell-card-actions .cell-move{min-width:34px;min-height:32px;font-size:17px;line-height:1}

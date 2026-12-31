@@ -854,12 +854,23 @@ function cellEditor(plate){
     (multi?'<p class="muted">Blank fields keep existing values. Select None to remove T / SC.</p>':'')+
     '<div class="actions"><button type="submit" class="primary">Apply</button>'+action('cell-mark-used','Used',plate.id,'cell-used-action')+action('cell-mark-poor','Poor',plate.id,'cell-poor-action')+action('cell-mark-active','Active',plate.id)+action('cell-deselect','Deselect',plate.id)+action('cell-clear','Clear Wells',plate.id)+'</div></form>';
 }
+function moveCellPlate(id,delta){
+  if(delta!==-1&&delta!==1) return false;
+  const index=state.cellPlates.findIndex(plate=>plate.id===id), target=index+delta;
+  if(index<0||target<0||target>=state.cellPlates.length) return false;
+  [state.cellPlates[index],state.cellPlates[target]]=[state.cellPlates[target],state.cellPlates[index]];
+  return true;
+}
+function cellMoveButton(plate,direction,disabled){
+  const up=direction==='up', label=up?'Move plate up':'Move plate down';
+  return '<button type="button" class="icon cell-move" data-action="cell-move-'+direction+'" data-id="'+esc(plate.id)+'" aria-label="'+label+'" title="'+label+'"'+(disabled?' disabled':'')+'>'+(up?'↑':'↓')+'</button>';
+}
 function cellPlateCard(plate,index){
   const {rows,columns,label}=cellPlateTypes[plate.type],keys=cellCoords(plate.type);
   const grid='<div class="cell-grid'+(plate.type==='dish'?' cell-dish':'')+'" style="--cell-cols:'+columns+'">'+
     '<span></span>'+Array.from({length:columns},(_,i)=>'<span class="plate-axis">'+(i+1)+'</span>').join('')+
     Array.from({length:rows},(_,i)=>'<span class="plate-axis">'+String.fromCharCode(65+i)+'</span>'+keys.slice(i*columns,(i+1)*columns).map(k=>cellWellMarkup(plate,k)).join('')).join('')+'</div>';
-  return '<article class="map cell-plate-card" data-cell-plate="'+esc(plate.id)+'"><div class="section-head"><h3>'+esc(label)+' · '+(index+1)+'</h3>'+remove('cell-remove',plate.id,'Delete Cell Plate')+'</div>'+
+  return '<article class="map cell-plate-card" data-cell-plate="'+esc(plate.id)+'"><div class="section-head"><h3>'+esc(label)+' · '+(index+1)+'</h3><div class="actions cell-card-actions">'+cellMoveButton(plate,'up',index===0)+cellMoveButton(plate,'down',index===state.cellPlates.length-1)+remove('cell-remove',plate.id,'Delete Cell Plate')+'</div></div>'+
     '<label class="field">Plate Name<input type="text" data-cell-title="'+esc(plate.id)+'" value="'+esc(plate.title)+'" placeholder="'+esc(label)+'"></label>'+
     '<div class="grid-overflow cell-grid-overflow">'+grid+'</div><div class="cell-editor-slot">'+cellEditor(plate)+'</div></article>';
 }
@@ -1573,6 +1584,17 @@ view.addEventListener('click',async event=>{
       if(!Object.hasOwn(cellPlateTypes,id)) return;
       state.cellPlates.push({id:newId(),type:id,title:'',wells:{}});
       saveCellPlate();renderView();return;
+    }
+    case 'cell-move-up':
+    case 'cell-move-down':{
+      if(!moveCellPlate(id,what==='cell-move-up'?-1:1)) return;
+      saveCellPlate();renderView();
+      const moved=[...view.querySelectorAll('[data-cell-plate]')].find(el=>el.dataset.cellPlate===id);
+      const controls=moved?.querySelector('.cell-card-actions');
+      controls?.scrollIntoView({block:'nearest',inline:'nearest'});
+      const preferred=controls?.querySelector('[data-action="'+what+'"]:not(:disabled)');
+      (preferred||controls?.querySelector('.cell-move:not(:disabled)'))?.focus({preventScroll:true});
+      return;
     }
     case 'cell-select':{
       const [plateId,key]=id.split('/'), plate=cellPlateById(plateId);
