@@ -231,3 +231,10 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .plate-card-compact.strip-card .plate-preview-grid{grid-template-columns:1em repeat(8,minmax(0,1fr))}
 .doc-plates .run-preview>h3{font-size:9pt;margin:7px 0 4px}
 .run-preview>h3{margin:0 0 8px}
+
+/* Target name colors only; sample fills and labels keep their original styling. */
+.well .well-target,.preview-well .plate-target{color:var(--target-ink,inherit)}
+:root[data-theme=dark] .well:not(.filled) .well-target,
+:root[data-theme=dark] .preview-well:not([style*="--sample-color"]) .plate-target{color:var(--target-ink-dark,inherit)}
+:root[data-theme=dark] .doc-plates .preview-well .plate-target{color:var(--target-ink,inherit)}
+@media print{.doc-plates .preview-well .plate-target{color:var(--target-ink,inherit)!important;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
