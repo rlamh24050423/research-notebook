@@ -148,3 +148,42 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .cell-well .cell-medium,.cell-well .cell-other{font-size:10px;max-width:100%;overflow-wrap:anywhere}
 
 .cell-card-actions{gap:6px;flex-wrap:nowrap}.cell-card-actions .cell-move{min-width:34px;min-height:32px;font-size:17px;line-height:1}
+
+/* Independent qPCR calculator, with the notebook's existing light/dark theme. */
+.qpcalc{display:grid;gap:14px}
+.qpcalc-inputs{display:grid;gap:12px;min-width:0}
+.qpcalc-modes{border-bottom:1px solid var(--line);padding-bottom:12px}
+.qpcalc-file{cursor:pointer;display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:2px;background:var(--surface);padding:7px 11px;position:relative;overflow:hidden}
+.qpcalc-file:hover{background:var(--pale)}
+.qpcalc-file input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.qpcalc-pastebox{border:1px dashed var(--selected-border);min-height:44px;padding:12px;color:var(--muted);background:var(--soft);border-radius:2px;font-size:13px}
+.qpcalc-photo{display:block;max-width:100%;max-height:500px;object-fit:contain;object-position:left top}
+.qpcalc-raw{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
+.qpcalc-samples{min-width:310px}
+.qpcalc-samples td{vertical-align:middle}
+.qpcalc-samples td:first-child{width:24%}
+.qpcalc-samples th:nth-child(3),.qpcalc-samples td:nth-child(3){text-align:center}
+.qpcalc-samples th:last-child,.qpcalc-samples td:last-child{width:42px}
+.qpcalc-targets{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}
+.qpcalc-targets>div{flex:1 1 175px;background:var(--soft);border:1px solid var(--line);padding:12px}
+.qpcalc-targets button{width:100%}
+.qpcalc-targets p,.qpcalc-result p{font-size:13px;color:var(--muted);margin:7px 0 0}
+.qpcalc-custom{align-items:end;margin-top:12px}
+.qpcalc-custom .field,.qpcalc-photo-target{max-width:240px}
+.qpcalc-result{margin:0 0 20px}
+.qpcalc-result h3{margin-bottom:8px}
+.qpcalc-result table{font-size:14px;font-variant-numeric:tabular-nums;min-width:280px}
+.qpcalc-result th,.qpcalc-result td{padding:9px 8px}
+.qpcalc-result th{background:var(--soft)}
+.qpcalc-result td{vertical-align:middle}
+.qpcalc-result td strong{font-weight:700}
+.qpcalc [data-qmessage]:empty{display:none}
+
+/* Per-plate, instant master mix calculation beneath qRT-PCR assignments. */
+.qpcr-master-mix{border-top:1px solid var(--line);margin-top:16px;padding-top:14px;min-width:0}
+.qpcr-master-mix h4{font-size:15.4px;margin:0 0 9px}
+.qpcr-mix-controls{display:flex;flex-wrap:wrap;align-items:end;gap:10px 16px;margin-bottom:8px}
+.qpcr-mix-controls .field{min-width:150px;max-width:240px}
+.qpcr-mix-controls .muted{padding-bottom:8px}
+.qpcr-master-mix [data-mix-output] .qpcalc-result{margin:0;max-width:480px}
+.qpcr-master-mix table{min-width:0}

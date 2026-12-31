@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const view = $('view');
 const ARCHIVE_START = '2026-12-01';
-const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
+const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','qPCR Calculator'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
 const CELL_PLATE_KEY='Cell Plate';
 const cellPlateTypes={
   well6:{label:'6-well',rows:2,columns:3},
@@ -772,7 +772,8 @@ function mapMarkup(map){
   const title='<div class="section-head"><h3 class="layout-title">'+esc(map.title||mapTypes[map.type])+'</h3></div>';
   const content='<div class="map-top">'+input('Layout Name',map.title,'maps/'+map.id+'/title')+slide+remove('remove-map',map.id,'Delete layout')+'</div>'+
     plateCatalogs(map)+'<div class="grid-overflow"><div class="plate'+(columns===12?' dense':'')+'" style="--columns:'+columns+'">'+grid+'</div></div>'+
-    '<div class="editor-panel" style="margin-top:9px">'+mapEditor(map,selection)+'</div><div style="margin-top:9px">'+assignments+'</div>';
+    '<div class="editor-panel" style="margin-top:9px">'+mapEditor(map,selection)+'</div><div style="margin-top:9px">'+assignments+'</div>'+
+    (map.type==='qpcr'?window.RNQPCR.masterMixPanel(map.id):'');
   return '<article class="map" data-map="'+esc(map.id)+'">'+title+content+'</article>';
 }
 function cellPlateById(id){return state.cellPlates.find(plate=>plate.id===id);}
@@ -1191,6 +1192,7 @@ function renderView(){
   const n=activeNote();
   if(!n){view.innerHTML='<p class="muted">Select a date to open a note.</p>';return;}
   switch(tab){
+    case 'calculator':window.RNQPCR.mount(view);break;
     case 'overview':view.innerHTML=overviewMarkup(n);break;
     case 'experiments':view.innerHTML=experimentsMarkup(n);break;
     case 'cellplate':view.innerHTML=cellPlateMarkup();break;
@@ -1404,7 +1406,9 @@ view.addEventListener('input',event=>{
   save(historyTextGroup(element));
 });
 view.addEventListener('change',async event=>{
-  const element=event.target, parts=element.dataset.bind?.split('/');
+  const element=event.target;
+  if(element.matches('[data-mix-count]')){window.RNQPCR.updateMasterMix(element);return;}
+  const parts=element.dataset.bind?.split('/');
   if(element.tagName!=='SELECT'||parts?.[2]!=='columns') return;
   const map=mapById(parts[1]), columns=Number(element.value);
   const lost=Object.keys(map.wells).filter(key=>Number(key.slice(1))>columns);
