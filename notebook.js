@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const view = $('view');
 const Runs=window.RNRuns;
 const ARCHIVE_START = '2026-12-01';
-const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','cDNA Synthesis'],['qpcr','qRT-PCR'],['plates','Plate View'],['document','Document']];
+const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','cDNA Synthesis'],['qpcr','qRT-PCR'],['plates','Plate View'],['merger','Data Merger'],['analysis','Analysis'],['document','Document']];
 const CELL_PLATE_KEY='Cell Plate';
 const cellPlateTypes={
   well6:{label:'6-well',rows:2,columns:3},
@@ -478,7 +478,7 @@ $('signOut').addEventListener('click',async ()=>{
     $('accountStatus').textContent='Save pending edits or download a Backup first. Sign-out is blocked while edits are unsaved.';return;
   }
   $('signOut').disabled=true;$('reconnect').disabled=true;
-  try{await window.RNAuth.logout();}
+  try{window.RNTools.reset();await window.RNAuth.logout();}
   catch(error){$('accountStatus').textContent='Could not sign out.';$('signOut').disabled=false;$('reconnect').disabled=false;}
 });
 $('backupNow').addEventListener('click',()=>download('Research_Notebook_Backup_'+today+'.json',JSON.stringify(state,null,2),'application/json'));
@@ -594,8 +594,9 @@ function navigateArchive(month,focusSelector){
   if(focusSelector)$('archive').querySelector(focusSelector)?.focus({preventScroll:true});
 }
 function renderTabs(){
-  $('tabs').innerHTML=tabs.map(([key,label])=>'<button type="button" role="tab" id="tab-'+key+'" aria-controls="view" aria-selected="'+(key===tab)+'" tabindex="'+(key===tab?'0':'-1')+'" data-tab="'+key+'">'+label+'</button>').join('');
+  $('tabs').innerHTML=tabs.map(([key,label])=>'<button type="button" role="tab" id="tab-'+key+'" aria-controls="'+(window.RNTools.isTool(key)?'toolView':'view')+'" aria-selected="'+(key===tab)+'" tabindex="'+(key===tab?'0':'-1')+'" data-tab="'+key+'">'+label+'</button>').join('');
   view.setAttribute('aria-labelledby','tab-'+tab);
+  $('toolView').setAttribute('aria-labelledby','tab-'+tab);
 }
 function updateHeader(){
   const date=$('recordDate');
@@ -1240,6 +1241,8 @@ function watchDocumentPages(){
 function renderView(){
   documentObserver?.disconnect();
   const n=activeNote();
+  if(n&&window.RNTools.isTool(tab)){view.hidden=true;window.RNTools.show(tab,state.active);return;}
+  window.RNTools.hide();view.hidden=false;
   if(!n){view.innerHTML='<p class="muted">Select a date to open a note.</p>';return;}
   switch(tab){
     case 'calculator':window.RNQPCR.mount(view);break;
@@ -1257,6 +1260,23 @@ function renderView(){
       break;
   }
 }
+// Only rendered PNG graphs cross the sandbox boundary. Raw qPCR tables stay in memory in the tool.
+window.RNTools.onGraphs=(date,batch,graphs)=>{
+  const note=state.notes[date];if(!note)return true;if(conflictDates.length||imagePending)return false;
+  const prefix='qPCR graph:'+batch+':',previous=new Map(note.photos.filter(p=>p.name.startsWith(prefix)).map(p=>[p.name,p]));
+  const next=graphs.map(g=>{
+    const name=prefix+g.key,old=previous.get(name);
+    return {id:old?.id||newId(),name,caption:old?.caption??g.caption,data:g.data};
+  });
+  if(!next.length)return true;
+  const unchanged=next.length===previous.size&&next.every(p=>previous.get(p.name)?.data===p.data);
+  if(unchanged)return true;
+  note.photos=[...note.photos.filter(p=>!p.name.startsWith(prefix)),...next];
+  save();
+  if(state.active===date&&tab==='document')renderView();
+  notice(next.length+' qPCR graph(s) added to Document.');
+  return true;
+};
 function notice(message=''){$('notice').textContent=message;}
 function chooseTab(next,focus=false){
   tab=next;updateHeader();renderTabs();renderView();notice();

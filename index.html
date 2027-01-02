@@ -14,7 +14,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; manifest-src 'self'; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.onedrive.com https://*.onedrive.live.com https://*.storage.live.com https://*.sharepoint.com https://*.microsoft.com https://*.microsoftpersonalcontent.com https://microsoftpersonalcontent.com; frame-src 'self' https://login.microsoftonline.com https://login.live.com; object-src 'none'; base-uri 'none'">
 <script src="./theme-init.js"></script>
 
-<link rel="stylesheet" href="./style.css?v=20261231-23">
+<link rel="stylesheet" href="./style.css?v=20270102-2">
 </head>
 <body>
 <header class="mast"><div class="mast-inner"><div class="brand"><h1>Research Notebook</h1></div><div class="header-tools"><div class="sync-top"><span id="saveStatus" class="save" role="status">Loading Research Notebook…</span></div>
@@ -32,7 +32,7 @@
 <aside class="sidebar"><div class="side-top"><h2>Date Archive</h2><button id="newNote" class="primary">+ Note</button></div><div id="archive" class="archive"></div><p class="side-hint">Notes are saved to your private OneDrive.</p></aside>
 <main><div class="record-header"><h2><time id="recordDate"></time></h2><div class="actions"><button type="button" id="undoAction" aria-label="Undo" disabled>Undo</button><button type="button" id="redoAction" aria-label="Redo" disabled>Redo</button><button type="button" id="manualSave" class="primary">Save</button><button id="copyPrevious">Copy Note</button><button id="backupNow">Backup</button><button id="importBackup">Import Backup</button><button id="connectionInfo">OneDrive Account</button></div></div>
 <div id="conflictBanner" class="section sync-conflict" hidden><p>Both devices changed the same record. <strong id="conflictDates"></strong></p><div class="actions"><button id="conflictBackup">Backup My Edits</button><button id="useMacCopy">Load OneDrive Copy</button></div></div>
-<nav class="tabs" id="tabs" aria-label="Notebook tabs" role="tablist"></nav><div id="view" role="tabpanel"></div><p id="notice" class="notice" role="status"></p></main></div>
+<nav class="tabs" id="tabs" aria-label="Notebook tabs" role="tablist"></nav><div id="view" role="tabpanel"></div><div id="toolView" role="tabpanel" hidden></div><p id="notice" class="notice" role="status"></p></main></div>
 <div id="printRoot" class="print-root"></div>
 <input type="file" id="backupFile" accept=".json,application/json" hidden>
 <dialog id="accountDialog"><h2>OneDrive Account</h2><p id="accountName" class="muted"></p><p>Use the same Microsoft account on all your devices.</p><p id="accountStatus" class="notice" role="status"></p><div class="actions footer"><button type="button" id="reconnect">Reconnect</button><button type="button" id="signOut">Sign out of notebook</button><button type="button" data-close="accountDialog">Done</button></div></dialog>
@@ -51,5 +51,5 @@
 <dialog id="exportDialog"><form id="exportForm"><h2>Export</h2><div class="export-options"><label class="choice"><input name="mode" type="radio" value="dates" checked> Select dates</label><label class="choice"><input name="mode" type="radio" value="range"> Date range</label></div><div id="exportDates" class="export-dates"></div><div id="exportRange" class="fields" hidden><label class="field">From<input id="exportFrom" type="date"></label><label class="field">To<input id="exportTo" type="date"></label></div><p id="exportHint" class="notice" role="status"></p><div class="actions footer"><button type="button" data-close="exportDialog">Cancel</button><button type="submit" id="exportPDF" class="primary">Download PDF</button></div></form></dialog>
 
 
-<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js?v=20261231-19"></script><script src="./graph-store.js?v=20261230-3"></script><script src="./qpcr-calculator.js?v=20261231-19"></script><script src="./archive-calendar.js?v=20261231-21"></script><script src="./qpcr-runs.js?v=20261231-25"></script><script src="./notebook.js?v=20261231-24"></script><script src="./theme.js"></script></body>
+<noscript>JavaScript is required to use this notebook.</noscript><script src="./config.js"></script><script src="./cloud-auth.js?v=20261231-19"></script><script src="./graph-store.js?v=20261230-3"></script><script src="./qpcr-calculator.js?v=20261231-19"></script><script src="./archive-calendar.js?v=20261231-21"></script><script src="./qpcr-runs.js?v=20261231-25"></script><script src="./notebook-tools.js?v=20270102-2"></script><script src="./notebook.js?v=20270102-2"></script><script src="./theme.js"></script></body>
 </html>

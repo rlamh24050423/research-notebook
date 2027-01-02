@@ -238,3 +238,8 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 :root[data-theme=dark] .preview-well:not([style*="--sample-color"]) .plate-target{color:var(--target-ink-dark,inherit)}
 :root[data-theme=dark] .doc-plates .preview-well .plate-target{color:var(--target-ink,inherit)}
 @media print{.doc-plates .preview-well .plate-target{color:var(--target-ink,inherit)!important;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+
+/* The embedded tools keep their standalone desktop layout at a proportional fit. */
+#toolView{min-width:0}
+.rn-tool-frame{position:relative;overflow:hidden;width:100%;background:var(--base);border:1px solid var(--line);border-radius:2px}
+.rn-tool-frame iframe{position:absolute;left:0;top:0;display:block;border:0;transform-origin:0 0;background:var(--base)}
