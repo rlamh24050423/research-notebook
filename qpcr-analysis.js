@@ -2944,11 +2944,28 @@ function importedMeasurements() {
   return normalized.flat();
 }
 
-function addImportTable(focus = true) {
+function renumberImportTables(){
+  [...importTables.querySelectorAll(".import-table")].forEach((card,index)=>{
+    const label=card.querySelector("header label");
+    const remove=card.querySelector("header button");
+    label.textContent="Table "+(index+1);
+    remove?.setAttribute("aria-label","Remove "+label.textContent);
+  });
+}
+function bindImportTableRemove(table,remove){
+  remove.addEventListener("click",()=>{
+    table.remove();
+    renumberImportTables();
+    if(activeSource==="legacy")updateImportSource();
+    refreshImportMatches();
+    byId("add-import-table").focus();
+  });
+}
+function addImportTable(focus = true, restoredId = null) {
   const table = el("div", undefined, "import-table");
   const header = el("header");
   const input = el("textarea");
-  input.id = "import-table-" + (++importTableId);
+  input.id = restoredId || "import-table-" + (++importTableId);
   input.spellcheck = false;
   const label = el("label", "Table " + (importInputs().length + 1));
   label.htmlFor = input.id;
@@ -2959,17 +2976,7 @@ function addImportTable(focus = true) {
   table.append(header, input, makeColumnSetup(input), makeIdentitySetup(input));
   importTables.append(table);
   input.addEventListener("input", updateImportTable);
-  remove.addEventListener("click", () => {
-    table.remove();
-    [...importTables.querySelectorAll(".import-table")].forEach((card, index) => {
-      const name = "Table " + (index + 1);
-      card.querySelector("label").textContent = name;
-      card.querySelector("button")?.setAttribute("aria-label", "Remove " + name);
-    });
-    if (activeSource === "legacy") updateImportSource();
-    refreshImportMatches();
-    byId("add-import-table").focus();
-  });
+  bindImportTableRemove(table,remove);
   if(focus)input.focus();
   return input;
 }
@@ -3023,7 +3030,11 @@ function updateImportSource() {
   byId("legacy-status").hidden = true;
   activeSource = importInputs().some(input => input.value.trim()) ? "legacy" : "ordered";
 }
-byId("import-table-first").append(makeColumnSetup(legacyInput),makeIdentitySetup(legacyInput));
+const firstImportTable=byId("import-table-first");
+const firstRemove=el("button","Remove");firstRemove.type="button";firstRemove.setAttribute("aria-label","Remove Table 1");
+firstImportTable.querySelector("header").append(firstRemove);
+bindImportTableRemove(firstImportTable,firstRemove);
+firstImportTable.append(makeColumnSetup(legacyInput),makeIdentitySetup(legacyInput));
 legacyInput.addEventListener("input", updateImportTable);
 for (const {panel} of importMatches) {
   byId(panel).addEventListener("toggle", refreshImportMatches);
@@ -3124,7 +3135,7 @@ byId("clear-import").addEventListener("click", () => {
   for (const {overrides} of importMatches) overrides.clear();
   byId("allow-import-merge").checked=false;
   updateImportTable();
-  legacyInput.focus();
+  (importInputs()[0]||byId("add-import-table")).focus();
 });
 byId("clear-targets").addEventListener("click", () => {
   targetInput.value = "";
@@ -3296,10 +3307,9 @@ function analysisRestoreInputs(s){
   }
   sampleId=Math.max(sampleId,s.sampleId);
   updateTargetOrder();
-  for(const card of [...importTables.querySelectorAll(".import-table")])if(!card.contains(legacyInput))card.remove();
-  for(const [i,item] of s.imports.entries()){
-    const input=i===0?legacyInput:addImportTable(false);
-    if(input!==legacyInput){input.id=item.id;const label=input.closest(".import-table").querySelector("label");label.htmlFor=item.id}
+  importTables.replaceChildren();
+  for(const item of s.imports){
+    const input=addImportTable(false,item.id);
     input.value=item.text;
     input.closest(".import-table").querySelector(".import-source-name")?.remove();
     if(item.source)input.before(el("p",item.source,"import-source-name"));
