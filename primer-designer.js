@@ -3,9 +3,10 @@
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const colors=['#b23c34','#bd7614','#26774a','#1c609a','#713ca7','#a52a77','#535353'];
   const links=[['UCSC Genome Browser','https://genome.ucsc.edu/index.html'],['BLAST','https://blast.ncbi.nlm.nih.gov/Blast.cgi'],['NCBI Primer BLAST','https://www.ncbi.nlm.nih.gov/tools/primer-blast/'],['IDT OligoAnalyzer','https://www.idtdna.com/pages/tools/oligoanalyzer?returnurl=%2Fcalc%2Fanalyzer'],['BIONICS','https://www.bionicsro.co.kr/']];
-  const valid=/^[ACGTRYSWKMBDHVN]+$/;
-  const clean=s=>String(s??'').replace(/\s+/g,'').toUpperCase().replace(/U/g,'T');
-  const complement=s=>[...s].map(c=>({A:'T',T:'A',G:'C',C:'G',R:'Y',Y:'R',S:'S',W:'W',K:'M',M:'K',B:'V',V:'B',D:'H',H:'D',N:'N'}[c]||c)).join('');
+  const valid=/^[ACGTURYSWKMBDHVN]+$/i;
+  const clean=s=>String(s??'').replace(/\s+/g,'');
+  const canonical=s=>clean(s).toUpperCase().replace(/U/g,'T');
+  const complement=s=>[...s].map(c=>{const upper=c.toUpperCase(),base=({A:'T',T:'A',U:'A',G:'C',C:'G',R:'Y',Y:'R',S:'S',W:'W',K:'M',M:'K',B:'V',V:'B',D:'H',H:'D',N:'N'}[upper]||upper);return c===upper?base:base.toLowerCase();}).join('');
   const reverseComplement=s=>[...complement(s)].reverse().join('');
   // FASTA Sequence Joiner: original ordered FASTA record parsing and cumulative boundaries.
   function parseFasta(raw){
@@ -22,6 +23,7 @@
   }
   function hits(sequence,query){
     if(!query||!valid.test(query))return [];
+    sequence=canonical(sequence);query=canonical(query);
     const found=[];for(let i=sequence.indexOf(query);i>=0;i=sequence.indexOf(query,i+1))found.push({start:i+1,end:i+query.length});
     return found;
   }

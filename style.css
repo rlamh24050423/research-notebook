@@ -260,3 +260,8 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 @media(max-width:900px){.pd-workspace{grid-template-columns:1fr}.pd-library-panel{position:static}.pd-library-panel #pd-library{max-height:150px;overflow:auto}}@media(max-width:500px){.pd-primer .fields{grid-template-columns:1fr!important}.pd-find #pd-find{flex-basis:100%}}
 .pd-gene-link[aria-current=true]{font-weight:700;background:var(--pale);border-left:2px solid var(--green)}.pd-gene-meta{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:12px}.pd-saved-sets{margin-top:10px}.pd-saved-primer{display:grid;grid-template-columns:minmax(105px,auto) minmax(0,1fr) auto;gap:5px;align-items:center;margin:5px 0;font-size:12px}.pd-saved-primer code{overflow-wrap:anywhere;word-break:break-all;font-size:12px}.pd-saved-primer button{padding:4px 7px}
 .pd-arrow.pd-continuation::before,.pd-arrow.pd-continuation::after{display:none}
+
+/* Embedded qPCR headers are native notebook sections, not independently scaled iframe headings. */
+.rn-tool-heading .section-head{margin-bottom:0}
+.rn-tool-heading .section-head h2{overflow-wrap:anywhere}
+.rn-tool-heading .actions{flex-shrink:0}

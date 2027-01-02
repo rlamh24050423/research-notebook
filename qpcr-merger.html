@@ -124,7 +124,21 @@ textarea{font-family:inherit}
 .rn-analysis .graph-point:focus .graph-visible-dot,.rn-analysis .graph-point:hover .graph-visible-dot{stroke:#111;stroke-width:2.6}
 .rn-analysis .calc td.ct-invalid,.rn-analysis .calc td.ct-spread,.rn-analysis .calc td.ct-spread-high{color:var(--qc-red)!important}
 .rn-analysis .ct-spread,.rn-analysis .ct-spread-high{color:var(--qc-red)}
-</style></head><body class="rn-merger">
+</style>
+<style id="rn-shared-heading">
+.rn-merger header.site,.rn-analysis .analysis-history-header{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:2px;padding:17px;display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
+.rn-merger header.site{max-width:1402px;margin:22px auto 0;width:calc(100% - 48px)}
+.rn-analysis .analysis-history-header{margin:0 0 13px}
+.rn-merger header.site h1,.rn-analysis .analysis-history-header h1{font:700 23.1px "Notebook Sans","Noto Sans KR","Noto Sans CJK KR","Apple SD Gothic Neo",sans-serif;letter-spacing:normal;color:var(--ink);margin:0;line-height:1.55}
+.rn-merger header.site .actions,.rn-analysis .analysis-history-header .actions{margin:0;gap:7px}
+.rn-merger header.site button,.rn-analysis .analysis-history-header button{font:inherit;color:var(--ink);background:var(--paper);padding:7px 11px;border:1px solid var(--line);border-radius:2px;min-height:0}
+.rn-merger header.site button:disabled,.rn-analysis .analysis-history-header button:disabled{opacity:.5}
+:root[data-rn-embedded="true"] .rn-merger header.site,:root[data-rn-embedded="true"] .rn-analysis .analysis-history-header{display:none!important}
+:root[data-rn-embedded="true"] .rn-merger main,:root[data-rn-embedded="true"] .rn-analysis main{padding-top:13px}
+@media(max-width:900px){.rn-merger header.site,.rn-analysis .analysis-history-header{padding:13px}}
+@media(max-width:650px){.rn-merger header.site{width:calc(100% - 16px);margin-top:12px}}
+</style>
+</head><body class="rn-merger">
 <header class="site split"><h1>qPCR Raw Data Merger</h1><div class="actions history-actions"><button id="undo" type="button" disabled title="Ctrl or Command + Z">Undo</button><button id="redo" type="button" disabled title="Ctrl or Command + Y">Redo</button></div></header>
 <main>
 <section class="panel"><div class="split"><h2>Import Results</h2><button id="clear" type="button">Clear All</button></div>
@@ -852,13 +866,21 @@ $('export').addEventListener('click',()=>{try{
 </script><script>
 (function(){
  if(parent===window)return;
- let theme='light';
+ const undo=document.getElementById('undo'),redo=document.getElementById('redo');
+ const publishHistory=()=>parent.postMessage({type:'rn-tool-history-state',undo:!undo.disabled,redo:!redo.disabled},'*');
+ const observer=new MutationObserver(publishHistory);
+ observer.observe(undo,{attributes:true,attributeFilter:['disabled']});observer.observe(redo,{attributes:true,attributeFilter:['disabled']});
  window.addEventListener('message',event=>{
-  if(event.source!==parent||event.data?.type!=='rn-tool-context')return;
-  theme=event.data.theme==='dark'?'dark':'light';
-  document.documentElement.dataset.theme=theme;
-  window.RNToolContext=event.data.context||null;
+  if(event.source!==parent)return;
+  if(event.data?.type==='rn-tool-history-command'){
+   const button=event.data.command==='undo'?undo:event.data.command==='redo'?redo:null;
+   if(button&&!button.disabled)button.click();publishHistory();return;
+  }
+  if(event.data?.type!=='rn-tool-context')return;
+  document.documentElement.dataset.theme=event.data.theme==='dark'?'dark':'light';
+  if(event.data.embedded)document.documentElement.dataset.rnEmbedded='true';
+  window.RNToolContext=event.data.context||null;publishHistory();
  });
- parent.postMessage({type:'rn-tool-ready'},'*');
+ parent.postMessage({type:'rn-tool-ready'},'*');publishHistory();
 })();
 </script></body></html>
