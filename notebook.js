@@ -1068,13 +1068,30 @@ function documentContent(n){
 }
 function photoRows(photos){
   const rows=[];
-  const ordinary=photos.filter(photo=>!isAnalysisGraph(photo));
-  const graphs=photos.filter(isAnalysisGraph);
-  // Scientific graphs are laid out separately from uploaded result photos.
-  // Keep three equal-width cells per row, retaining every graph.
-  for(const items of [ordinary,graphs]){
-    for(let i=0;i<items.length;i+=3) rows.push(items.slice(i,i+3));
+  const append=items=>{for(let i=0;i<items.length;i+=3)rows.push(items.slice(i,i+3));};
+  append(photos.filter(photo=>!isAnalysisGraph(photo)));
+  const batches=new Map(),legacy=[];
+  for(const photo of photos.filter(isAnalysisGraph)){
+    // Stored graph identity is qPCR graph:<batch>:["reference","target","control"].
+    // Read the identity, not the editable caption, to retain the correct grouping.
+    const marker=photo.name.indexOf(":[");
+    let key;
+    try{key=JSON.parse(photo.name.slice(marker+1));}catch{}
+    if(marker<0||!Array.isArray(key)||key.length<2){legacy.push(photo);continue;}
+    const batch=JSON.stringify([photo.name.slice(0,marker),key[0]]);
+    if(!batches.has(batch))batches.set(batch,new Map());
+    const targets=batches.get(batch),target=key[1];
+    if(!targets.has(target))targets.set(target,[]);
+    targets.get(target).push(photo);
   }
+  for(const targets of batches.values()){
+    const groups=[...targets.values()];
+    // If independent controls are present, start a separate row for each gene.
+    // Single-control experiments retain the ordinary three-per-row layout.
+    if(groups.some(group=>group.length>1))for(const group of groups)append(group);
+    else append(groups.flat());
+  }
+  append(legacy);
   return rows;
 }
 function documentPhotos(photos,editable=false){
