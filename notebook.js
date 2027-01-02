@@ -3,8 +3,8 @@ const $ = id => document.getElementById(id);
 const view = $('view');
 const Runs=window.RNRuns;
 const ARCHIVE_START = '2026-12-01';
-const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','cDNA Synthesis'],['qpcr','qRT-PCR'],['plates','Plate View'],['merger','Data Merger'],['analysis','Analysis'],['document','Document']];
-const CELL_PLATE_KEY='Cell Plate';
+const tabs = [['overview','Overview'],['experiments','Experiments'],['cellplate','Cell Plate'],['staining','Staining Layout'],['calculator','cDNA Synthesis'],['qpcr','qRT-PCR'],['plates','Plate View'],['merger','Data Merger'],['analysis','Analysis'],['primer','Primer Designer'],['document','Document']];
+const CELL_PLATE_KEY='Cell Plate', GENE_KEY='Gene Library';
 const cellPlateTypes={
   well6:{label:'6-well',rows:2,columns:3},
   well12:{label:'12-well',rows:3,columns:4},
@@ -31,14 +31,14 @@ const archiveDateValid = date => dateValid(date)&&date>=ARCHIVE_START;
 const getCalendarToday = (now=new Date()) => {const date=seoulToday(now);return date<ARCHIVE_START?ARCHIVE_START:date;};
 const firstNoteDate=getCalendarToday();
 const noteFor = date => ({date,title:'',objective:'',results:'',discussion:'',future:'',batches:[],tasks:[],maps:[],qpcrRuns:[],panels:[],photos:[],samples:[],targets:[]});
-const batchFor = () => ({id:newId(),name:'',start:'',samples:'',conditions:'',history:'',protocol:'',checked:false});
+const batchFor = () => ({id:newId(),name:'',start:'',samples:'',conditions:'',history:'',protocol:'',checked:false,deleted:false,completedOn:''});
 const mapFor = type => ({id:newId(),type,title:'',columns:4,wells:{},...(type==='qpcr'?{sampleList:'',targetList:'',layout:'plate'}:{})});
 const activeNote = () => state.notes[state.active];
 const collectionItem = (kind,id) => activeNote()[kind].find(item=>item.id===id);
 const mapById = id => collectionItem('maps',id);
 const pad = value => String(value).padStart(2,'0');
 const imageData = data => typeof data==='string' && /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\r\n]+$/i.test(data);
-let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNoteDate)},deletedDates:[],cellPlates:[],cellPlatesUpdatedAt:''};
+let state={version:2,active:firstNoteDate,notes:{[firstNoteDate]:noteFor(firstNoteDate)},deletedDates:[],cellPlates:[],cellPlatesUpdatedAt:'',genes:[]};
 let tab='overview', editingDocument=false, documentPage=0, documentObserver;
 let photoDate='', printSelection=null, imagePending=false, clipboardReading=false;
 let cellSelected=new Map();
@@ -71,6 +71,7 @@ function dayValue(start,date){
   return 'Day '+Math.round((Date.parse(date)-Date.parse(start))/86400000);
 }
 function cellCoords(type){
+  if(typeof type==='object'){if(type.type==='dish')return Array.from({length:type.dishCount||1},(_,i)=>'A'+(i+1));type=type.type;}
   const {rows,columns}=cellPlateTypes[type];
   return Array.from({length:rows*columns},(_,i)=>String.fromCharCode(65+Math.floor(i/columns))+(i%columns+1));
 }
@@ -79,16 +80,18 @@ function normalizeCellPlates(value){
   return records(value).map(plate=>{
     if(!Object.hasOwn(cellPlateTypes,plate.type)||!record(plate.wells)) throw Error('Invalid Cell Plate layout.');
     const wells={};
-    for(const key of cellCoords(plate.type)){
+    const dishCount=plate.type==='dish'?Math.max(1,Math.min(999,Math.trunc(Number(plate.dishCount)||1))):1;
+    for(const key of cellCoords({...plate,dishCount})){
       if(!Object.hasOwn(plate.wells,key)) continue;
       const raw=plate.wells[key];
       if(!record(raw)) throw Error('Invalid Cell Plate well.');
-      const well=textFields(raw,['date','cellLine','passage','kind','medium','other','status']);
+      const well=textFields(raw,['date','cellLine','passage','kind','medium','other','status','vector','sorting','diffFrom','diffTo','thaw','transfection','confluency']);
+      if(!['pre','post'].includes(well.sorting))well.sorting='';
       if(!['T','SC'].includes(well.kind)) well.kind='';
       if(!['used','poor'].includes(well.status)) well.status='';
       if(Object.values(well).some(Boolean)) wells[key]=well;
     }
-    return {id:plate.id,type:plate.type,title:String(plate.title??''),wells};
+    return {id:plate.id,type:plate.type,title:String(plate.title??''),wells,...(plate.type==='dish'?{dishCount}:{})};
   });
 }
 function normalize(input){
@@ -101,7 +104,7 @@ function normalize(input){
       n.future=String(entry.next??'');
       n.legacy=textFields(entry,['observations','reference']);
     }else if(record(entry.legacy)) n.legacy=entry.legacy;
-    n.batches=records(entry.batches).map(b=>({...textFields(b,['id','name','start','samples','conditions','history','protocol']),checked:b.checked===true,
+    n.batches=records(entry.batches).map(b=>({...textFields(b,['id','name','start','samples','conditions','history','protocol']),checked:b.checked===true,deleted:b.deleted===true,completedOn:dateValid(b.completedOn)?b.completedOn:b.checked===true?date:'',
       ...(Array.isArray(b.clocks)?{clocks:b.clocks}:{}),
       ...(typeof b.copiedFrom==='string'?{copiedFrom:b.copiedFrom}:{})}));
     n.tasks=records(entry.tasks).map(t=>({...textFields(t,['id','text']),done:t.done===true}));
@@ -162,7 +165,7 @@ function normalize(input){
   const available=Object.keys(notes).filter(archiveDateValid).sort();
   const active=available.includes(input.active)?input.active:available.at(-1)||'';
   const deletedDates=Array.isArray(input.deletedDates)?[...new Set(input.deletedDates.filter(date=>archiveDateValid(date)&&!Object.hasOwn(notes,date)))]:[];
-  return {version:2,active,notes,deletedDates,cellPlates:normalizeCellPlates(input.cellPlates),cellPlatesUpdatedAt:typeof input.cellPlatesUpdatedAt==='string'&&Number.isFinite(Date.parse(input.cellPlatesUpdatedAt))?new Date(input.cellPlatesUpdatedAt).toISOString():''};
+  return {version:2,active,notes,deletedDates,cellPlates:normalizeCellPlates(input.cellPlates),cellPlatesUpdatedAt:typeof input.cellPlatesUpdatedAt==='string'&&Number.isFinite(Date.parse(input.cellPlatesUpdatedAt))?new Date(input.cellPlatesUpdatedAt).toISOString():'',genes:window.RNPrimer.normalizeLibrary(input.genes)};
 }
 function status(message,error=false){
   const label=$('saveStatus');
@@ -173,10 +176,11 @@ function status(message,error=false){
 }
 let cloudStore=null, serverRevision=0, syncedState=null, syncBusy=false, saveTimer=0, conflictDates=[];
 let syncDirty=false, manualSavePending=false, lastSavedAt=null;
-const sharedSnapshot = value => ({version:2,active:value.active,notes:value.notes,deletedDates:value.deletedDates,cellPlates:value.cellPlates||[],cellPlatesUpdatedAt:value.cellPlatesUpdatedAt||''});
+const sharedSnapshot = value => ({version:2,active:value.active,notes:value.notes,deletedDates:value.deletedDates,cellPlates:value.cellPlates||[],cellPlatesUpdatedAt:value.cellPlatesUpdatedAt||'',genes:value.genes||[]});
 const clone = value => JSON.parse(JSON.stringify(value));
-const emptySnapshot = () => ({version:2,active:'',notes:{},deletedDates:[],cellPlates:[],cellPlatesUpdatedAt:''});
+const emptySnapshot = () => ({version:2,active:'',notes:{},deletedDates:[],cellPlates:[],cellPlatesUpdatedAt:'',genes:[]});
 function dateEntry(snapshot,date){
+  if(date===GENE_KEY)return {note:snapshot.genes||[],deleted:false};
   if(date===CELL_PLATE_KEY) return {note:snapshot.cellPlates||[],deleted:false};
   return {note:snapshot.notes[date]||null,deleted:snapshot.deletedDates.includes(date)};
 }
@@ -199,6 +203,7 @@ function resetHistory(){
   undoHistory=[];redoHistory=[];updateHistoryControls();
 }
 function setDateEntry(target,date,entry){
+  if(date===GENE_KEY){target.genes=copyHistory(entry.note||[]);return;}
   if(date===CELL_PLATE_KEY){target.cellPlates=copyHistory(entry.note||[]);return;}
   if(entry.note) target.notes[date]=copyHistory(entry.note);
   else delete target.notes[date];
@@ -213,7 +218,7 @@ function historyTextGroup(element){
 }
 function recordHistory(group=''){
   const current=sharedSnapshot(state);
-  const dates=new Set([CELL_PLATE_KEY,...[historyBase,current].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates])]);
+  const dates=new Set([CELL_PLATE_KEY,GENE_KEY,...[historyBase,current].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates])]);
   const changes=[];
   for(const date of dates){
     const before=dateEntry(historyBase,date),after=dateEntry(current,date);
@@ -254,7 +259,7 @@ function applyHistory(redo=false){
   from.pop();
   for(const item of entry.changes) setDateEntry(state,item.date,redo?item.after:item.before);
   if(entry.changes.some(item=>item.date===CELL_PLATE_KEY)) state.cellPlatesUpdatedAt=new Date().toISOString();
-  const target=entry.changes.every(item=>item.date===CELL_PLATE_KEY)?previousDate:(redo?entry.afterActive:entry.beforeActive);
+  const target=entry.changes.every(item=>[CELL_PLATE_KEY,GENE_KEY].includes(item.date))?previousDate:(redo?entry.afterActive:entry.beforeActive);
   if(target&&Object.hasOwn(state.notes,target)) state.active=target;
   else if(!Object.hasOwn(state.notes,state.active)) state.active=Object.keys(state.notes).filter(archiveDateValid).sort().at(-1)||'';
   if(state.active!==previousDate){tab='overview';editingDocument=false;documentPage=0;}
@@ -283,7 +288,7 @@ function applyHistory(redo=false){
 }
 
 function mergeSnapshots(base,local,remote){
-  const dates=new Set([CELL_PLATE_KEY,...[base,local,remote].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates])]);
+  const dates=new Set([CELL_PLATE_KEY,GENE_KEY,...[base,local,remote].flatMap(item=>[...Object.keys(item.notes),...item.deletedDates])]);
   const merged=emptySnapshot(), conflicts=[];
   merged.active=local.active;
   for(const date of dates){
@@ -291,7 +296,8 @@ function mergeSnapshots(base,local,remote){
     let result=mine;
     if(same(before,mine)) result=theirs;
     else if(!same(before,theirs)&&!same(mine,theirs)) conflicts.push(date);
-    if(date===CELL_PLATE_KEY){
+    if(date===GENE_KEY){merged.genes=result.note||[];}
+    else if(date===CELL_PLATE_KEY){
       merged.cellPlates=result.note||[];
       if(same(mine,theirs)) merged.cellPlatesUpdatedAt=[local.cellPlatesUpdatedAt||'',remote.cellPlatesUpdatedAt||''].sort().at(-1);
       else merged.cellPlatesUpdatedAt=(result===theirs?remote:local).cellPlatesUpdatedAt||'';
@@ -376,7 +382,7 @@ async function syncCycle(){
         const {merged,conflicts}=mergeSnapshots(syncedState,sharedSnapshot(state),remote);
         if(conflicts.length){showConflict(conflicts);return;}
         const focused=fieldIsActive();
-        if(focused&&(!same(dateEntry(state,state.active),dateEntry(merged,state.active))||(tab==='cellplate'&&!same(state.cellPlates,merged.cellPlates)))) return;
+        if(focused&&(!same(dateEntry(state,state.active),dateEntry(merged,state.active))||(tab==='cellplate'&&!same(state.cellPlates,merged.cellPlates))||(tab==='primer'&&!same(state.genes,merged.genes)))) return;
         syncedState=remote;serverRevision=reply.revision;
         if(focused){state=normalize(merged);resetHistory();}
         else applySnapshot(merged);
@@ -478,7 +484,7 @@ $('signOut').addEventListener('click',async ()=>{
     $('accountStatus').textContent='Save pending edits or download a Backup first. Sign-out is blocked while edits are unsaved.';return;
   }
   $('signOut').disabled=true;$('reconnect').disabled=true;
-  try{window.RNTools.reset();await window.RNAuth.logout();}
+  try{window.RNTools.reset();window.RNPrimer.reset();await window.RNAuth.logout();}
   catch(error){$('accountStatus').textContent='Could not sign out.';$('signOut').disabled=false;$('reconnect').disabled=false;}
 });
 $('backupNow').addEventListener('click',()=>download('Research_Notebook_Backup_'+today+'.json',JSON.stringify(state,null,2),'application/json'));
@@ -513,7 +519,10 @@ $('backupFile').addEventListener('change',async event=>{
     const restorePlates=imported.cellPlates.length&&!state.cellPlates.length;
     let restored=false;
     if(restorePlates&&await requestApproval('Restore Cell Plate layouts from this backup?','Restore')&&!state.cellPlates.length){state.cellPlates=imported.cellPlates;state.cellPlatesUpdatedAt=new Date().toISOString();restored=true;}
-    if(added||restored){
+    const knownGenes=new Set(state.genes.map(g=>g.name.toLowerCase()));
+    const newGenes=imported.genes.filter(g=>!knownGenes.has(g.name.toLowerCase()));
+    state.genes.push(...newGenes);
+    if(added||restored||newGenes.length){
       state.active=Object.hasOwn(imported.notes,imported.active)&&archiveDateValid(imported.active)?imported.active:
         Object.keys(state.notes).filter(archiveDateValid).sort().at(-1)||'';
       tab='overview'; editingDocument=false; documentPage=0;
@@ -521,7 +530,7 @@ $('backupFile').addEventListener('change',async event=>{
       if(state.active) revealArchive(state.active);
       render();save();
     }
-    notice('Imported '+added+' note(s).'+(skipped?' Kept '+skipped+' existing date(s).':'' )+(restored?' Cell Plate restored.':''));
+    notice('Imported '+added+' note(s).'+(skipped?' Kept '+skipped+' existing date(s).':'' )+(restored?' Cell Plate restored.':'')+(newGenes.length?' '+newGenes.length+' gene(s) imported.':''));
   }catch(error){notice('Import failed: '+error.message);}
 });
 $('conflictBackup').addEventListener('click',()=>download('Research_Notebook_Unsynced_'+today+'.json',JSON.stringify(state,null,2),'application/json'));
@@ -542,7 +551,13 @@ $('useMacCopy').addEventListener('click',async ()=>{
 });
 setInterval(syncCycle,20000);
 window.addEventListener('focus',syncCycle);
-document.addEventListener('visibilitychange',()=>{if(syncDirty) syncCycle();});
+let observedToday=getCalendarToday();
+function checkDateRollover(){const now=getCalendarToday();if(now===observedToday)return;
+  if(state.active===observedToday&&syncedState&&!syncBusy&&!fieldIsActive()&&!document.querySelector('dialog[open]')&&!imagePending&&!activeDrag){observedToday=now;openDate(now);}
+  else if(state.active!==observedToday)observedToday=now;
+}
+setInterval(checkDateRollover,60000);
+document.addEventListener('visibilitychange',()=>{if(syncDirty) syncCycle();if(!document.hidden)checkDateRollover();});
 window.addEventListener('beforeunload',event=>{
   if(syncDirty||manualSavePending||imagePending){event.preventDefault();event.returnValue='';}
 });
@@ -572,18 +587,36 @@ function input(label,value,bind,{type='text',full=false}={}){
 function area(label,value,bind,full=false){
   return '<label class="field'+(full?' full':'')+'">'+esc(label)+'<textarea data-bind="'+esc(bind)+'">'+esc(value)+'</textarea></label>';
 }
+function experimentsFor(n){
+  if(!n)return [];
+  const timeline=new Map();
+  for(const date of Object.keys(state.notes).sort()){
+    if(date>n.date)break;
+    for(const batch of state.notes[date].batches){
+      if(batch.deleted){timeline.delete(batch.id);continue;}
+      timeline.set(batch.id,{...batch,completedOn:batch.completedOn||(batch.checked?date:'')});
+    }
+  }
+  return [...timeline.values()].filter(b=>!b.completedOn||b.completedOn>=n.date);
+}
+function editBatch(n,id){
+  let b=n.batches.find(x=>x.id===id);
+  if(!b){const previous=experimentsFor(n).find(x=>x.id===id);if(!previous)return null;b=clone(previous);n.batches.push(b);}
+  return b;
+}
+function batchStatus(b){return b.completedOn||b.checked?'Completed':'';}
 function batchHasContent(batch){
-  return [batch.name,batch.start,batch.samples,batch.conditions,batch.history,batch.protocol].some(value=>value.trim());
+  return !batch.deleted&&[batch.name,batch.start,batch.samples,batch.conditions,batch.history,batch.protocol].some(value=>value.trim());
 }
 function previousDates(target,mode){
   return Object.keys(state.notes).filter(date=>{
     if(!archiveDateValid(date)||date>=target) return false;
     const note=state.notes[date];
-    return mode==='experiments'?note.batches.some(batchHasContent):noteHasContent(note);
+    return mode==='experiments'?experimentsFor(note).some(batchHasContent):noteHasContent(note);
   }).sort().reverse();
 }
 function noteHasContent(n){
-  return Boolean(n.title||n.objective||n.results||n.discussion||n.future||n.batches.length||n.tasks.length||n.maps.length||n.qpcrRuns?.length||n.panels.length||n.photos.length||n.samples.some(item=>item.name.trim())||n.targets.some(item=>item.name.trim())||Object.values(n.legacy||{}).some(Boolean));
+  return Boolean(n.title||n.objective||n.results||n.discussion||n.future||experimentsFor(n).some(batchHasContent)||n.tasks.length||n.maps.length||n.qpcrRuns?.length||n.panels.length||n.photos.length||n.samples.some(item=>item.name.trim())||n.targets.some(item=>item.name.trim())||Object.values(n.legacy||{}).some(Boolean));
 }
 function renderArchive(){
   $('archive').innerHTML=window.RNCalendar.renderCalendar({month:archiveMonth,active:state.active,today:getCalendarToday(),notes:state.notes,start:ARCHIVE_START});
@@ -593,8 +626,9 @@ function navigateArchive(month,focusSelector){
   closeArchiveMenu();archiveMonth=month;renderArchive();
   if(focusSelector)$('archive').querySelector(focusSelector)?.focus({preventScroll:true});
 }
+const shortTabs=['Home','Exp.','Cell','Stain','cDNA','qPCR','Plate','Merge','Analysis','Primer','Doc'];
 function renderTabs(){
-  $('tabs').innerHTML=tabs.map(([key,label])=>'<button type="button" role="tab" id="tab-'+key+'" aria-controls="'+(window.RNTools.isTool(key)?'toolView':'view')+'" aria-selected="'+(key===tab)+'" tabindex="'+(key===tab?'0':'-1')+'" data-tab="'+key+'">'+label+'</button>').join('');
+  $('tabs').innerHTML=tabs.map(([key,label],index)=>'<button type="button" role="tab" id="tab-'+key+'" aria-controls="'+(window.RNTools.isTool(key)?'toolView':'view')+'" aria-selected="'+(key===tab)+'" tabindex="'+(key===tab?'0':'-1')+'" data-tab="'+key+'" title="'+esc(label)+'" aria-label="'+esc(label)+'"><span class="tab-long">'+label+'</span><span class="tab-short">'+shortTabs[index]+'</span></button>').join('');
   view.setAttribute('aria-labelledby','tab-'+tab);
   $('toolView').setAttribute('aria-labelledby','tab-'+tab);
 }
@@ -616,7 +650,7 @@ function fold(key,title,content,{className='section',heading='h2',defaultOpen=tr
   return '<details class="fold '+className+'" data-fold="'+esc(key)+'"'+(open?' open':'')+'><summary><'+heading+'>'+esc(title)+'</'+heading+'>'+meta+
     '</summary><div class="fold-body">'+content+'</div></details>';
 }
-function todoProgress(n,automatic=n.batches.filter(batch=>batch.name.trim())){
+function todoProgress(n,automatic=experimentsFor(n).filter(batch=>batch.name.trim())){
   return {automatic,total:automatic.length+n.tasks.length,
     done:automatic.filter(batch=>batch.checked).length+n.tasks.filter(task=>task.done).length};
 }
@@ -631,6 +665,8 @@ function manualTaskMarkup(task){
     '<input type="text" class="task-text" aria-label="Task" value="'+esc(task.text)+'" data-bind="'+esc(path)+'" hidden></div>';
   return todoCard('tasks/'+task.id+'/done',task.done,content,remove('remove-task',task.id,'Delete task'));
 }
+const notionPages=[['KT Lab','KT-Lung-Lab-32c0c313758380379235e466499b2427'],['Protocols','Protocols-3890c31375838068bd6cd11a78441677'],['Meeting','Lab-Meeting-3890c31375838056aa9af73dc30c99d6']];
+function notionLinks(){return '<div class="actions notion-links">'+notionPages.map(([name,id])=>'<span class="notion-link-pair"><a class="share-link" href="notion://app.notion.com/p/'+id+'">'+name+'</a><a class="notion-web" href="https://app.notion.com/p/'+id+'" target="_blank" rel="noopener noreferrer" title="Open '+name+' in browser" aria-label="Open '+name+' in browser">↗</a></span>').join('')+'</div>';}
 function overviewMarkup(n){
   const {automatic,done,total}=todoProgress(n);
   const tasks='<div class="progress" aria-hidden="true"><span id="progressBar" style="width:'+(total?done/total*100:0)+'%"></span></div><div class="task-list">'+
@@ -642,20 +678,20 @@ function overviewMarkup(n){
       const details='<details class="overview-experiment" data-fold="todo/'+esc(batch.id)+'"'+(folds.get('todo/'+batch.id)?' open':'')+'><summary>'+
         '<span class="experiment-date">'+date+'</span><span class="task-name">'+esc(batch.name)+'</span></summary>'+
         '<div class="experiment-details">'+(content||'<p class="muted">No details yet.</p>')+'</div></details>';
-      return todoCard('batches/'+batch.id+'/checked',batch.checked,details,'','Mark '+batch.name+' complete');
+      return '<div class="task-row todo-card auto-project'+(batch.checked?' done':'')+'"><span></span>'+details+'<span class="project-status">'+(batchStatus(batch)||'')+'</span></div>';
     }).join('')+n.tasks.map(manualTaskMarkup).join('')+
     '</div><div class="actions" style="margin-top:10px">'+action('add-task','+ To-Do','','primary')+'</div>';
   const photos=n.photos.length?'<div class="photos">'+n.photos.map(photo=>'<figure class="photo"><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||'Result photo')+'"><figcaption>'+remove('remove-photo',photo.id,'Delete photo')+'</figcaption>'+input('Caption',photo.caption,'photos/'+photo.id+'/caption')+'</figure>').join('')+'</div>':'';
   const results='<div class="result-editor">'+area('Results & Interpretation',n.results,'results')+photos+
     '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></div>';
   return '<div class="stack">'+section('Note Details','<div class="fields">'+input('Record Title',n.title,'title',{full:true})+
-    area('Objective',n.objective,'objective',true)+'</div>')+
+    area('Objective',n.objective,'objective',true)+'</div>',notionLinks())+
     section('To-Do & Prep',tasks,'<span id="taskCount" class="muted">'+done+' / '+total+' complete</span>')+
     section('Results & Interpretation',results)+section('Discussion',area('Discussion',n.discussion,'discussion'))+
     section('Future Plan',area('Future Plan',n.future,'future'))+'</div>';
 }
 function experimentsMarkup(n){
-  const batches=n.batches.map((batch,index)=>{
+  const batches=experimentsFor(n).map((batch,index)=>{
     const prefix='batches/'+batch.id+'/';
     const progress=fold('progress/'+batch.id,'Samples, Conditions & Progress','<div class="fields">'+
       input('Cell Line / Sample / Passage',batch.samples,prefix+'samples')+input('Media / Treatment / Control',batch.conditions,prefix+'conditions')+
@@ -663,7 +699,7 @@ function experimentsMarkup(n){
       '</div>',{className:'inner-fold',heading:'h4',defaultOpen:false});
     return '<article class="batch" style="--accent:'+palette[index%palette.length]+'"><div class="stack"><div class="batch-top">'+input('Experiment / Batch',batch.name,prefix+'name')+
       input('Batch Start Date',batch.start,prefix+'start',{type:'date'})+'<div class="actions"><output class="muted" data-day="'+esc(batch.id)+'">'+dayValue(batch.start,n.date)+'</output>'+
-      remove('remove-batch',batch.id,'Delete experiment')+'</div></div>'+progress+'</div></article>';
+      (batchStatus(batch)?'<strong class="project-status">Completed</strong>'+action('reopen-batch','Reopen',batch.id):action('complete-batch','Complete',batch.id))+remove('remove-batch',batch.id,'Delete experiment')+'</div></div>'+progress+'</div></article>';
   }).join('');
   return section('Ongoing Experiments','<div class="actions" style="margin-bottom:11px">'+action('add-batch','+ Experiment','','primary')+action('copy-experiments','Copy Experiments')+
     '</div><div class="stack">'+(batches||'<p class="muted">Add an experiment to start the batch record and its checklist entry.</p>')+'</div>');
@@ -797,22 +833,35 @@ function cellShortDate(value){
   return dateValid(value)?value.slice(2).replace(/-/g,''):String(value||'');
 }
 function cellInfo(well){
-  return [String(well.date||'').trim(),String(well.cellLine||'').trim(),cellPassage(well.passage),String(well.kind||'').trim(),String(well.medium||'').trim(),String(well.other||'').trim()];
+  return ['date','cellLine','passage','kind','medium','other','vector','sorting','diffFrom','diffTo','thaw','transfection','confluency'].map(k=>String(well[k]||'').trim());
 }
-function cellColor(well){
-  const key=JSON.stringify(cellInfo(well));
-  let hash=2166136261;
-  for(const char of key) hash=Math.imul(hash^char.codePointAt(0),16777619)>>>0;
-  // Non-red/pink hues: gold, lime, green, teal, blue, violet. Use pale saturation/lightness variants.
-  const hues=[45,60,78,98,118,138,158,178,198,218,238,258,278];
-  return 'hsl('+hues[hash%hues.length]+' '+(52+Math.floor(hash/hues.length)%4*8)+'% '+(82+Math.floor(hash/(hues.length*4))%4*3)+'%)';
+function cellColorKey(well){
+  return JSON.stringify(['cellLine','vector','sorting','diffFrom','diffTo','medium','thaw','transfection'].map(k=>String(well[k]||'').trim()));
+}
+let cellColorMap=new Map();
+function prepareCellColors(){
+  cellColorMap=new Map();const used=new Set();
+  const keys=[...new Set(state.cellPlates.flatMap(p=>Object.values(p.wells).filter(w=>cellInfo(w).some(Boolean)).map(cellColorKey)))].sort();
+  const palette=[45,75,105,135,165,195,225,255,280,58,89,121,151,181,211,241,267];
+  const slots=palette.length*24;
+  for(const key of keys){
+    let hash=2166136261;for(const c of key)hash=Math.imul(hash^c.codePointAt(0),16777619)>>>0;
+    let index=hash%palette.length;while(used.has(index)&&used.size<slots)index=(index+1)%slots;used.add(index);
+    const hue=palette[index%palette.length],shade=Math.floor(index/palette.length),sat=50+(shade%4)*9,light=80+Math.floor(shade/4)*3;
+    cellColorMap.set(key,'hsl('+hue+' '+sat+'% '+light+'%)');
+  }
+}
+function cellColor(well){return cellColorMap.get(cellColorKey(well))||'hsl(200 55% 88%)';}
+function cellExtra(well){
+  const diff=well.diffFrom||well.diffTo?[well.diffFrom||'?',well.diffTo||'?'].join(' → ')+(well.diffFrom&&well.diffFrom===well.diffTo?' (control)':''):'';
+  return [well.vector?'Infection: '+well.vector:'',well.sorting==='pre'?'Pre-sorting':well.sorting==='post'?'Post-sorting':'',diff,well.thaw?'Thaw: '+cellShortDate(well.thaw):'',well.transfection?'Transfection: '+well.transfection:'',well.confluency!==''&&well.confluency!=null?well.confluency+'%':''].filter(Boolean);
 }
 function cellWellMarkup(plate,key){
   const well=plate.wells[key]||{}, filled=cellInfo(well).some(Boolean);
   const used=well.status==='used', poor=well.status==='poor';
   const passage=cellPassage(well.passage);
   const cellLabel=String(well.cellLine||'')+passage;
-  const details=[well.date,cellLabel,well.kind,well.medium,well.other,used?'Used':poor?'Poor':''].filter(Boolean);
+  const details=[well.date,cellLabel,well.kind,well.medium,well.other,...cellExtra(well),used?'Used':poor?'Poor':''].filter(Boolean);
   const cls='cell-well'+(filled?' cell-filled':'')+(used?' cell-used':poor?' cell-poor':'');
   const contents=used?'<span class="cell-used-dash">-</span>':
     (!filled?'<span class="cell-position">'+key+'</span>':'')+
@@ -820,14 +869,14 @@ function cellWellMarkup(plate,key){
     (cellLabel?'<strong class="cell-line">'+esc(cellLabel)+'</strong>':'')+
     (well.kind?'<span class="cell-kind">['+esc(well.kind)+']</span>':'')+
     (well.medium?'<span class="cell-medium">'+esc(well.medium)+'</span>':'')+
-    (well.other?'<span class="cell-other">'+esc(well.other)+'</span>':'');
+    (well.other?'<span class="cell-other">'+esc(well.other)+'</span>':'')+cellExtra(well).map(v=>'<span class="cell-extra">'+esc(v)+'</span>').join('');
   return '<button type="button" class="'+cls+'"'+(filled?' style="--cell-color:'+cellColor(well)+'"':'')+' data-action="cell-select" data-id="'+esc(plate.id)+'/'+key+'" aria-pressed="'+cellSelection(plate).has(key)+'" aria-label="'+esc([key,...details].join(' · '))+'" title="'+esc([key,...details].join(' · '))+'">'+contents+'</button>';
 }
 function markCellStatus(plate,keys,status){
   if(!['','used','poor'].includes(status)) return;
   for(const key of keys){
-    if(!cellCoords(plate.type).includes(key)) continue;
-    const well={date:'',cellLine:'',passage:'',kind:'',medium:'',other:'',...plate.wells[key],status};
+    if(!cellCoords(plate).includes(key)) continue;
+    const well={date:'',cellLine:'',passage:'',kind:'',medium:'',other:'',status:'',vector:'',sorting:'',diffFrom:'',diffTo:'',thaw:'',transfection:'',confluency:'',...plate.wells[key],status};
     if(Object.values(well).some(Boolean)) plate.wells[key]=well;else delete plate.wells[key];
   }
 }
@@ -840,17 +889,19 @@ function cellEditor(plate){
   };
   const field=(label,name,type='text',mandatory=false)=>{
     const required=mandatory&&keys.some(k=>!String(plate.wells[k]?.[name]||'').trim());
-    return '<label class="field">'+label+(mandatory?' *':'')+'<input name="'+name+'" type="'+type+'" value="'+esc(common(name))+'"'+(required?' required':'')+'></label>';
+    return '<label class="field">'+label+(mandatory?' *':'')+'<input name="'+name+'" type="'+type+'" value="'+esc(common(name))+'"'+(required?' required':'')+(['passage','other','vector','diffFrom','diffTo','transfection','confluency'].includes(name)?' autocomplete="off"':'')+(name==='confluency'?' min="0" max="100" step="any"':'')+'></label>';
   };
   const kind=common('kind');
   return '<form class="well-edit cell-edit" data-cell-edit="'+esc(plate.id)+'"><p class="map-selection"><strong>'+keys.length+' selected:</strong> '+esc(keys.join(', '))+'</p>'+
     '<div class="fields">'+field('Date','date','date',true)+field('Cell Line','cellLine','text',true)+field('Passaging Number','passage')+
     '<label class="field">Type<select name="kind">'+
-    (multi?'<option value="__keep" selected>Keep existing</option>':'')+
-    '<option value=""'+(!multi&&!kind?' selected':'')+'>None</option>'+['T','SC'].map(v=>'<option value="'+v+'"'+(!multi&&kind===v?' selected':'')+'>'+v+'</option>').join('')+
-    '</select></label>'+field('Medium','medium')+field('Other','other')+'</div>'+
+    '<option value=""'+(!kind?' selected':'')+'>None</option>'+['T','SC'].map(v=>'<option value="'+v+'"'+(kind===v?' selected':'')+'>'+v+'</option>').join('')+
+    '</select></label>'+field('Medium','medium')+field('Other','other')+
+    field('Infection · Virus / Plasmid Vector','vector')+'<fieldset class="cell-sorting"><legend>Sorting</legend>'+[['','None'],['pre','Pre-sorting'],['post','Post-sorting']].map(([v,l])=>'<label class="choice"><input type="radio" name="sorting" value="'+v+'"'+(common('sorting')===v?' checked':'')+'>'+l+'</label>').join('')+'</fieldset>'+
+    '<div class="full"><label class="field">Differentiation</label><div class="cell-differentiation">'+field('From','diffFrom')+'<span>→</span>'+field('To','diffTo')+'</div></div>'+
+    (plate.type==='dish'?field('Thawing Date','thaw','date')+field('Transfection · Vector','transfection')+field('Confluency (%)','confluency','number'):'')+'</div>'+
     '<p class="notice" data-cell-error role="status"></p>'+
-    (multi?'<p class="muted">Blank fields keep existing values. Select None to remove T / SC.</p>':'')+
+    (multi?'<p class="muted">Blank mixed fields retain individual values. Select None to remove T / SC.</p>':'')+
     '<div class="actions"><button type="submit" class="primary">Apply</button>'+action('cell-mark-used','Used',plate.id,'cell-used-action')+action('cell-mark-poor','Poor',plate.id,'cell-poor-action')+action('cell-mark-active','Active',plate.id)+action('cell-deselect','Deselect',plate.id)+action('cell-clear','Clear Wells',plate.id)+'</div></form>';
 }
 function moveCellPlate(id,delta){
@@ -865,15 +916,16 @@ function cellMoveButton(plate,direction,disabled){
   return '<button type="button" class="icon cell-move" data-action="cell-move-'+direction+'" data-id="'+esc(plate.id)+'" aria-label="'+label+'" title="'+label+'"'+(disabled?' disabled':'')+'>'+(up?'↑':'↓')+'</button>';
 }
 function cellPlateCard(plate,index){
-  const {rows,columns,label}=cellPlateTypes[plate.type],keys=cellCoords(plate.type);
-  const grid='<div class="cell-grid'+(plate.type==='dish'?' cell-dish':'')+'" style="--cell-cols:'+columns+'">'+
+  const {rows,columns,label}=cellPlateTypes[plate.type],keys=cellCoords(plate);
+  const grid=plate.type==='dish'?'<div class="dish-grid">'+keys.map((k,i)=>'<div class="dish-slot"><span class="plate-axis">'+(i+1)+'</span>'+cellWellMarkup(plate,k)+'</div>').join('')+'</div>':'<div class="cell-grid'+'" style="--cell-cols:'+columns+'">'+
     '<span></span>'+Array.from({length:columns},(_,i)=>'<span class="plate-axis">'+(i+1)+'</span>').join('')+
     Array.from({length:rows},(_,i)=>'<span class="plate-axis">'+String.fromCharCode(65+i)+'</span>'+keys.slice(i*columns,(i+1)*columns).map(k=>cellWellMarkup(plate,k)).join('')).join('')+'</div>';
-  return '<article class="map cell-plate-card" data-cell-plate="'+esc(plate.id)+'"><div class="section-head"><h3>'+esc(label)+' · '+(index+1)+'</h3><div class="actions cell-card-actions">'+cellMoveButton(plate,'up',index===0)+cellMoveButton(plate,'down',index===state.cellPlates.length-1)+remove('cell-remove',plate.id,'Delete Cell Plate')+'</div></div>'+
+  return '<article class="map cell-plate-card" data-cell-plate="'+esc(plate.id)+'"><div class="section-head"><h3>'+esc(label)+' · '+(index+1)+'</h3><div class="actions cell-card-actions">'+(plate.type==='dish'?action('dish-add','+ Dish',plate.id)+action('dish-delete-selected','Delete Selected Dish',plate.id):'')+cellMoveButton(plate,'up',index===0)+cellMoveButton(plate,'down',index===state.cellPlates.length-1)+remove('cell-remove',plate.id,'Delete Cell Plate')+'</div></div>'+
     '<label class="field">Plate Name<input type="text" data-cell-title="'+esc(plate.id)+'" value="'+esc(plate.title)+'" placeholder="'+esc(label)+'"></label>'+
     '<div class="grid-overflow cell-grid-overflow">'+grid+'</div><div class="cell-editor-slot">'+cellEditor(plate)+'</div></article>';
 }
 function cellPlateMarkup(){
+  prepareCellColors();
   const buttons=Object.entries(cellPlateTypes).map(([key,type])=>action('cell-add','+ '+esc(type.label),key)).join('');
   return section('Cell Plate','<p class="muted">Shared across all dates · latest layout saved to OneDrive.</p><div class="actions cell-add-buttons">'+buttons+'</div><div class="stack">'+state.cellPlates.map(cellPlateCard).join('')+'</div>','<span class="muted" data-cell-updated>'+esc(cellUpdatedText())+'</span>');
 }
@@ -886,12 +938,14 @@ function refreshCellSelection(plate){
 function applyCellFields(plate,keys,values){
   const multi=keys.length>1, updates=[];
   for(const key of keys){
-    if(!cellCoords(plate.type).includes(key)) continue;
-    const well={date:'',cellLine:'',passage:'',kind:'',medium:'',other:'',status:'',...plate.wells[key]};
-    for(const field of ['date','cellLine','passage','medium','other']){
+    if(!cellCoords(plate).includes(key)) continue;
+    const well={date:'',cellLine:'',passage:'',kind:'',medium:'',other:'',status:'',vector:'',sorting:'',diffFrom:'',diffTo:'',thaw:'',transfection:'',confluency:'',...plate.wells[key]};
+    for(const field of ['date','cellLine','passage','medium','other','vector','diffFrom','diffTo',...(plate.type==='dish'?['thaw','transfection','confluency']:[])]){
       const value=String(values[field]??'').trim();
-      if(!multi||value) well[field]=value;
+      if(!multi||value||keys.every(k=>String(plate.wells[k]?.[field]||'')===String(plate.wells[keys[0]]?.[field]||''))) well[field]=value;
     }
+    if(['','pre','post'].includes(values.sorting))well.sorting=values.sorting;
+    if(well.confluency!==undefined&&well.confluency!==''&&(!Number.isFinite(Number(well.confluency))||Number(well.confluency)<0||Number(well.confluency)>100))throw Error('Confluency must be 0–100%.');
     if(['','T','SC'].includes(values.kind)) well.kind=values.kind;
     if(!dateValid(well.date)||!well.cellLine.trim()) throw Error('Date and Cell Line are required for every selected well.');
     updates.push([key,well]);
@@ -999,10 +1053,10 @@ function documentPlates(n){
 }
 function documentMarkup(n){return '<article class="doc">'+documentContent(n)+'</article>';}
 function documentContent(n){
-  const exp=n.batches.filter(batchHasContent);
+  const exp=experimentsFor(n).filter(batchHasContent);
   return '<time class="doc-date" datetime="'+n.date+'">'+n.date+'</time><h1>' +esc(n.title||'Research Note')+'</h1>'+
     (n.objective?'<p class="doc-objective"><strong>Objective</strong> '+esc(n.objective)+'</p>':'')+
-    (exp.length?'<section class="doc-experiments"><h2>Ongoing Experiments</h2>'+exp.map(b=>'<div class="doc-block"><h3>'+esc(b.name||'Experiment')+'</h3>'+
+    (exp.length?'<section class="doc-experiments"><h2>Ongoing Experiments</h2>'+exp.map(b=>'<div class="doc-block"><h3>'+esc(b.name||'Experiment')+(batchStatus(b)?' · Completed':'')+'</h3>'+
     docField('Batch Start Date',dateValid(b.start)?b.start+' · '+dayValue(b.start,n.date):b.start)+docField('Samples',b.samples)+docField('Conditions',b.conditions)+
     docField('Progress',b.history)+docField('Protocol / Reagent Lot / File',b.protocol)+'</div>').join('')+'</section>':'')+
     documentPlates(n)+(n.results||n.photos.length?'<section><h2>Results &amp; Interpretation</h2>'+(n.results?'<p>'+esc(n.results)+'</p>':'')+
@@ -1024,14 +1078,14 @@ function documentPhotos(photos,editable=false){
   }).join('')+'</div>').join('')+'</div>';
 }
 function documentEditorMarkup(n){
-  const experiments=n.batches.map(batch=>{
+  const experiments=experimentsFor(n).map(batch=>{
     const path='batches/'+batch.id+'/';
     return '<div class="doc-block"><div class="fields">'+input('Experiment / Batch',batch.name,path+'name')+
       input('Batch Start Date',batch.start,path+'start',{type:'date'})+input('Samples',batch.samples,path+'samples')+
       input('Conditions',batch.conditions,path+'conditions')+area('Progress',batch.history,path+'history',true)+
       input('Protocol / Reagent Lot / File',batch.protocol,path+'protocol',{full:true})+'</div>'+
       '<div class="section-head" style="margin-top:8px"><output class="muted" data-day="'+esc(batch.id)+'">'+dayValue(batch.start,n.date)+'</output>'+
-      remove('remove-batch',batch.id,'Delete experiment')+'</div></div>';
+      (batchStatus(batch)?'<strong>Completed</strong>'+action('reopen-batch','Reopen',batch.id):action('complete-batch','Complete',batch.id))+remove('remove-batch',batch.id,'Delete experiment')+'</div></div>';
   }).join('');
   return '<article class="doc doc-editor"><div class="editor-page"><time class="doc-date" datetime="'+n.date+'">'+n.date+'</time><div class="stack">'+
     '<div class="doc-title-edit">'+input('Record Title',n.title,'title')+'</div>'+
@@ -1042,7 +1096,7 @@ function documentEditorMarkup(n){
     '<section><h2>Discussion</h2>'+area('Discussion',n.discussion,'discussion')+'</section>'+
     '<section><h2>Future Plan</h2>'+area('Future Plan',n.future,'future')+'</section></div></article>';
 }
-function docField(label,value){return value?'<p><strong>'+label+'</strong> '+esc(value)+'</p>':'';}
+function docField(label,value){return String(value??'').trim()?'<p><strong>'+label+'</strong> '+esc(value)+'</p>':'';}
 function archivedSlide(map){
   const entries=Object.entries(map.archivedWells||{});
   return entries.length?'<h4>Archived Slide Positions</h4>'+entries.map(([key,w])=>docField(esc(key),[w.sample,w.group,w.panel,w.memo].filter(Boolean).join(' · '))).join(''):'';
@@ -1246,6 +1300,7 @@ function renderView(){
   if(!n){view.innerHTML='<p class="muted">Select a date to open a note.</p>';return;}
   switch(tab){
     case 'calculator':window.RNQPCR.mount(view);break;
+    case 'primer':window.RNPrimer.mount(view,{get:()=>state.genes,save:gene=>{if(conflictDates.length)throw Error('Resolve sync conflict first.');const i=state.genes.findIndex(x=>x.name.toLowerCase()===gene.name.toLowerCase());if(i<0)state.genes.push(gene);else state.genes[i]=gene;save();},remove:gene=>{if(conflictDates.length)throw Error('Resolve sync conflict first.');state.genes=state.genes.filter(x=>x.name!==gene);save();}});break;
     case 'overview':view.innerHTML=overviewMarkup(n);break;
     case 'experiments':view.innerHTML=experimentsMarkup(n);break;
     case 'cellplate':view.innerHTML=cellPlateMarkup();break;
@@ -1344,6 +1399,13 @@ document.addEventListener('keydown',event=>{
 window.addEventListener('resize',()=>closeArchiveMenu());
 function deleteNote(date){
   if(!Object.hasOwn(state.notes,date)) return;
+  const revisions=state.notes[date].batches;
+  if(revisions.length){
+    const next=Object.keys(state.notes).filter(d=>d>date).sort()[0]||new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
+    const target=state.notes[next]??=noteFor(next);
+    state.deletedDates=state.deletedDates.filter(d=>d!==next);
+    for(const b of revisions)if(!target.batches.some(x=>x.id===b.id))target.batches.push(clone({...b,completedOn:b.completedOn||(b.checked?date:'')}));
+  }
   delete state.notes[date];
   state.deletedDates.push(date);
   if(state.active===date){
@@ -1402,14 +1464,16 @@ function showCopyDialog(mode){
 }
 $('copyPrevious').addEventListener('click',()=>showCopyDialog('note'));
 function copyNote(source,target){
-  state.notes[target]={...JSON.parse(JSON.stringify(state.notes[source])),date:target};
+  const revisions=state.notes[target]?.batches||[];
+  state.notes[target]={...JSON.parse(JSON.stringify(state.notes[source])),date:target,batches:revisions};
   openDate(target);
 }
 function copyExperiments(source,target){
   const existing=state.notes[target].batches;
   const copied=new Set(existing.map(batch=>batch.copiedFrom));
-  const additions=state.notes[source].batches.filter(batch=>batchHasContent(batch)&&!copied.has(source+'/'+batch.id))
-    .map(batch=>({...JSON.parse(JSON.stringify(batch)),id:newId(),checked:false,copiedFrom:source+'/'+batch.id}));
+  const present=new Set(experimentsFor(state.notes[target]).map(b=>b.id));
+  const additions=experimentsFor(state.notes[source]).filter(batch=>batchHasContent(batch)&&!present.has(batch.id)&&!copied.has(source+'/'+batch.id))
+    .map(batch=>({...JSON.parse(JSON.stringify(batch)),id:newId(),checked:false,completedOn:'',deleted:false,copiedFrom:source+'/'+batch.id}));
   existing.push(...additions);
   return additions.length;
 }
@@ -1463,6 +1527,7 @@ view.addEventListener('input',event=>{
   const [kind,id,field]=element.dataset.bind.split('/');
   const value=element.type==='checkbox'?element.checked:element.value;
   if(!id) activeNote()[kind]=value;
+  else if(kind==='batches'){const batch=editBatch(activeNote(),id);if(!batch)return;batch[field]=value;}
   else collectionItem(kind,id)[field]=value;
   if(kind==='maps'&&field==='title') element.closest('.map').querySelector('.layout-title').textContent=value||layoutLabel(mapById(id));
   if(kind==='photos'&&field==='caption'){
@@ -1691,8 +1756,23 @@ view.addEventListener('click',async event=>{
   switch(what){
     case 'cell-add':{
       if(!Object.hasOwn(cellPlateTypes,id)) return;
-      state.cellPlates.push({id:newId(),type:id,title:'',wells:{}});
+      const dish=id==='dish'?state.cellPlates.findLast(p=>p.type==='dish'):null;
+      if(dish){dish.dishCount=Math.min(999,(dish.dishCount||1)+1);}else state.cellPlates.push({id:newId(),type:id,title:'',wells:{},...(id==='dish'?{dishCount:1}:{})});
       saveCellPlate();renderView();return;
+    }
+    case 'dish-add':{
+      const plate=cellPlateById(id);if(!plate||plate.type!=='dish')return;
+      plate.dishCount=Math.min(999,(plate.dishCount||1)+1);saveCellPlate();renderView();return;
+    }
+    case 'dish-delete-selected':{
+      const plate=cellPlateById(id);if(!plate||plate.type!=='dish')return;
+      const selectedKeys=cellSelection(plate);if(!selectedKeys.size){notice('Select a dish first.');return;}
+      if(!await requestApproval('Delete selected dishes?','Delete'))return;
+      const keep=cellCoords(plate).filter(k=>!selectedKeys.has(k)),wells={};
+      keep.forEach((k,i)=>{if(plate.wells[k])wells['A'+(i+1)]=plate.wells[k];});
+      if(!keep.length)state.cellPlates=state.cellPlates.filter(p=>p!==plate);
+      else{plate.dishCount=keep.length;plate.wells=wells;}
+      cellSelected.delete(id);saveCellPlate();renderView();return;
     }
     case 'cell-move-up':
     case 'cell-move-down':{
@@ -1707,7 +1787,7 @@ view.addEventListener('click',async event=>{
     }
     case 'cell-select':{
       const [plateId,key]=id.split('/'), plate=cellPlateById(plateId);
-      if(!plate||!cellCoords(plate.type).includes(key)) return;
+      if(!plate||!cellCoords(plate).includes(key)) return;
       const keys=cellSelection(plate);
       if(keys.has(key)) keys.delete(key);else keys.add(key);
       cellSelected.set(plateId,keys);refreshCellSelection(plate);return;
@@ -1772,9 +1852,13 @@ view.addEventListener('click',async event=>{
     case 'add-batch':{
       const batch=batchFor();n.batches.push(batch);focus='batches/'+batch.id+'/name';break;
     }
-    case 'remove-batch':
-      if(!await requestApproval('Delete this experiment and its checklist entry?','Delete')) return;
-      n.batches=n.batches.filter(batch=>batch.id!==id);break;
+    case 'complete-batch':{const b=editBatch(n,id);if(!b)return;b.checked=true;b.completedOn=n.date;break;}
+    case 'reopen-batch':{const b=editBatch(n,id);if(!b)return;b.checked=false;b.completedOn='';break;}
+    case 'remove-batch':{
+      if(!await requestApproval('Remove this experiment from this date onward? Earlier notes are retained.','Delete')) return;
+      if(activeNote()!==n)return;
+      const b=editBatch(n,id);if(!b)return;b.deleted=true;break;
+    }
     case 'edit-task':beginTaskEdit(button.nextElementSibling);return;
     case 'add-task':{
       const task={id:newId(),text:'',done:false};n.tasks.push(task);focus='tasks/'+task.id+'/text';break;
@@ -2023,7 +2107,7 @@ async function drawNotebookSheets(notes){
     y+=spacing;
   }
   function field(label,value,size){
-    if(value) text(label+'  '+value,size);
+    if(String(value??'').trim()) text(label+'  '+value,size);
   }
   function heading(value){
     fit(32); y+=7;text(value,9,true,6);
@@ -2077,11 +2161,11 @@ async function drawNotebookSheets(notes){
     text(note.date,8);
     text(note.title||'Research Note',16,true,6);
     field('Objective',note.objective,12);
-    const experiments=note.batches.filter(batchHasContent);
+    const experiments=experimentsFor(note).filter(batchHasContent);
     if(experiments.length){
       heading('Ongoing Experiments');
       for(const batch of experiments){
-        fit(20);text(batch.name||'Experiment',8,true);
+        fit(20);text((batch.name||'Experiment')+(batchStatus(batch)?' · Completed':''),8,true);
         field('Batch Start Date',dateValid(batch.start)?batch.start+' · '+dayValue(batch.start,note.date):batch.start,7.5);
         field('Samples',batch.samples,7.5);
         field('Conditions',batch.conditions,7.5);
