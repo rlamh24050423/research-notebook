@@ -241,8 +241,6 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 
 /* The embedded tools keep their standalone desktop layout at a proportional fit. */
 #toolView{min-width:0}
-.rn-tool-frame{position:relative;overflow:hidden;width:100%;background:var(--base);border:1px solid var(--line);border-radius:2px}
-.rn-tool-frame iframe{position:absolute;left:0;top:0;display:block;border:0;transform-origin:0 0;background:var(--base)}
 
 /* Compact, single-line notebook navigation. Full names on wide screens, short labels only on narrow screens. */
 .tabs{container-type:inline-size;overflow:clip;gap:clamp(0px,.25vw,4px);padding-inline:0;flex-wrap:nowrap;align-items:stretch}
@@ -265,3 +263,7 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .rn-tool-heading .section-head{margin-bottom:0}
 .rn-tool-heading .section-head h2{overflow-wrap:anywhere}
 .rn-tool-heading .actions{flex-shrink:0}
+
+/* qPCR native modules use the notebook viewport, with no scaled iframe. */
+.rn-native-tool{display:block;max-width:100%;min-width:0}
+.rn-native-tool[hidden]{display:none!important}

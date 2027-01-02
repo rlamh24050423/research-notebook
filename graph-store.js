@@ -30,6 +30,64 @@ class GraphStore {
     }
     return encodeURIComponent(this.rootId);
   }
+  // qPCR exports live inside the already-authorized OneDrive app folder.
+  async exportChildren(parent){
+    let next='/me/drive/items/'+parent+'/children?$select=id,name,folder,file,size&$top=200';
+    const items=[],seen=new Set();
+    while(next){
+      if(seen.has(next))throw error('Repeated OneDrive page.');
+      seen.add(next);
+      const page=await this.graph(next);
+      if(!Array.isArray(page?.value))throw error('Invalid OneDrive folder response.');
+      items.push(...page.value);
+      next=page['@odata.nextLink']||null;
+    }
+    return items;
+  }
+  async ensureExportFolder(parent,name){
+    const find=async()=> (await this.exportChildren(parent)).find(item=>item.name?.toLowerCase()===name.toLowerCase());
+    let item=await find();
+    if(!item){
+      try{
+        item=await this.graph('/me/drive/items/'+parent+'/children',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({name,folder:{},'@microsoft.graph.conflictBehavior':'fail'})
+        });
+      }catch(e){
+        if(e.code!==409&&e.code!==412)throw e;
+        item=await find();
+      }
+    }
+    if(!item?.id||!item.folder||item.name?.toLowerCase()!==name.toLowerCase())throw error('A valid '+name+' folder could not be opened. Check OneDrive for a file with that name.');
+    return encodeURIComponent(item.id);
+  }
+  async saveQPCRExport(kind,filename,blob){
+    if(!['Merged','Analysis'].includes(kind))throw error('Invalid qPCR export folder.');
+    if(typeof filename!=='string'||!blob||!Number.isSafeInteger(blob.size)||blob.size<=0||blob.size>LIMIT)
+      throw error('Invalid export or file exceeds 100 MB.');
+    if(!/\.(xlsx|png)$/i.test(filename)||(kind==='Merged'&&!/\.xlsx$/i.test(filename)))throw error('Invalid qPCR export format.');
+    // Do not let filenames escape the selected app folder.
+    const dot=filename.lastIndexOf('.'),ext=filename.slice(dot).toLowerCase();
+    let stem=filename.slice(0,dot).replace(/[<>:"/\\|?*#%\u0000-\u001f]/g,'_').trim().replace(/^[.]+|[. ]+$/g,'').slice(0,130)||'qPCR';
+    if(/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem))stem='_'+stem;
+    const qpcr=await this.ensureExportFolder(await this.folder(),'qPCR');
+    const parent=await this.ensureExportFolder(qpcr,kind);
+    const existing=new Set((await this.exportChildren(parent)).map(i=>i.name?.toLowerCase()));
+    for(let i=1;i<=1000;i++){
+      const name=stem+(i===1?'':' ('+i+')')+ext;
+      if(existing.has(name.toLowerCase()))continue;
+      try{
+        const saved=await this.graph('/me/drive/items/'+parent+':/'+encodeURIComponent(name)+':/content?@microsoft.graph.conflictBehavior=fail',{
+          method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:blob
+        });
+        if(!saved?.id||saved.name!==name||saved.size!==blob.size)throw error('OneDrive did not confirm the complete export.');
+        return {name:saved.name,path:'qPCR/'+kind+'/'+saved.name};
+      }catch(e){
+        if(e.code!==409&&e.code!==412)throw e;
+      }
+    }
+    throw error('Too many files with the same name. Choose a different file name.');
+  }
   async list(){
     const parent=await this.folder();
     let next='/me/drive/items/'+parent+'/children?$select=id,name,file,eTag,size&$top=200', result=[];

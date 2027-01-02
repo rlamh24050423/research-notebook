@@ -491,7 +491,7 @@ $('backupNow').addEventListener('click',()=>download('Research_Notebook_Backup_'
 $('undoAction').addEventListener('click',()=>applyHistory(false));
 $('redoAction').addEventListener('click',()=>applyHistory(true));
 document.addEventListener('keydown',event=>{
-  if(event.defaultPrevented||event.isComposing||event.altKey||!(event.ctrlKey||event.metaKey)||$('shell').hidden) return;
+  if(event.defaultPrevented||event.isComposing||event.altKey||!(event.ctrlKey||event.metaKey)||$('shell').hidden||event.composedPath().some(node=>node?.dataset?.rnNativeTool)) return;
   const key=event.key.toLowerCase();
   if(key!=='z'&&key!=='y') return;
   // Browser-native editing for unsaved form fields/dialogs; notebook fields use the journal.
@@ -667,6 +667,7 @@ function manualTaskMarkup(task){
 }
 const notionPages=[['KT Lab','KT-Lung-Lab-32c0c313758380379235e466499b2427'],['Protocols','Protocols-3890c31375838068bd6cd11a78441677'],['Meeting','Lab-Meeting-3890c31375838056aa9af73dc30c99d6']];
 function notionLinks(){return '<div class="actions notion-links">'+notionPages.map(([name,id])=>'<span class="notion-link-pair"><a class="share-link" href="notion://app.notion.com/p/'+id+'">'+name+'</a><a class="notion-web" href="https://app.notion.com/p/'+id+'" target="_blank" rel="noopener noreferrer" title="Open '+name+' in browser" aria-label="Open '+name+' in browser">↗</a></span>').join('')+'</div>';}
+function isAnalysisGraph(photo){return typeof photo?.name==="string" && photo.name.startsWith("qPCR graph:");}
 function overviewMarkup(n){
   const {automatic,done,total}=todoProgress(n);
   const tasks='<div class="progress" aria-hidden="true"><span id="progressBar" style="width:'+(total?done/total*100:0)+'%"></span></div><div class="task-list">'+
@@ -681,7 +682,8 @@ function overviewMarkup(n){
       return '<div class="task-row todo-card auto-project'+(batch.checked?' done':'')+'"><span></span>'+details+'<span class="project-status">'+(batchStatus(batch)||'')+'</span></div>';
     }).join('')+n.tasks.map(manualTaskMarkup).join('')+
     '</div><div class="actions" style="margin-top:10px">'+action('add-task','+ To-Do','','primary')+'</div>';
-  const photos=n.photos.length?'<div class="photos">'+n.photos.map(photo=>'<figure class="photo"><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||'Result photo')+'"><figcaption>'+remove('remove-photo',photo.id,'Delete photo')+'</figcaption>'+input('Caption',photo.caption,'photos/'+photo.id+'/caption')+'</figure>').join('')+'</div>':'';
+  const overviewPhotos=n.photos.filter(photo=>!isAnalysisGraph(photo));
+  const photos=overviewPhotos.length?'<div class="photos">'+overviewPhotos.map(photo=>'<figure class="photo"><img src="'+esc(photo.data)+'" alt="'+esc(photo.caption||'Result photo')+'"><figcaption>'+remove('remove-photo',photo.id,'Delete photo')+'</figcaption>'+input('Caption',photo.caption,'photos/'+photo.id+'/caption')+'</figure>').join('')+'</div>':'';
   const results='<div class="result-editor">'+area('Results & Interpretation',n.results,'results')+photos+
     '<div class="actions" style="margin-top:9px">'+action('add-photos','+ Photos')+'</div></div>';
   return '<div class="stack">'+section('Note Details','<div class="fields">'+input('Record Title',n.title,'title',{full:true})+
@@ -1066,7 +1068,13 @@ function documentContent(n){
 }
 function photoRows(photos){
   const rows=[];
-  for(let i=0;i<photos.length;i+=3) rows.push(photos.slice(i,i+3));
+  const ordinary=photos.filter(photo=>!isAnalysisGraph(photo));
+  const graphs=photos.filter(isAnalysisGraph);
+  // Scientific graphs are laid out separately from uploaded result photos.
+  // Keep three equal-width cells per row, retaining every graph.
+  for(const items of [ordinary,graphs]){
+    for(let i=0;i<items.length;i+=3) rows.push(items.slice(i,i+3));
+  }
   return rows;
 }
 function documentPhotos(photos,editable=false){
@@ -1315,7 +1323,12 @@ function renderView(){
       break;
   }
 }
-// Only rendered PNG graphs cross the sandbox boundary. Raw qPCR tables stay in memory in the tool.
+// User-initiated qPCR artifact saves use the same authenticated app-folder store.
+window.RNTools.onSaveExport=async(kind,filename,blob)=>{
+  if(!cloudStore||!window.RNAuth?.account)throw Error('Connect to OneDrive before saving.');
+  return cloudStore.saveQPCRExport(kind,filename,blob);
+};
+// Native tool modules keep raw qPCR tables in memory. Only generated PNG graphs enter notes.
 window.RNTools.onGraphs=(date,batch,graphs)=>{
   const note=state.notes[date];if(!note)return true;if(conflictDates.length||imagePending)return false;
   const prefix='qPCR graph:'+batch+':',previous=new Map(note.photos.filter(p=>p.name.startsWith(prefix)).map(p=>[p.name,p]));
